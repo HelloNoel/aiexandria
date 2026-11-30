@@ -22,10 +22,16 @@ global refresh policy. See [configuration](configuration.md).
 
 [Repository updates](updating.md) can prepare one index/path or refresh cached
 sources. Add `--all` to include uncached repositories within the selected scope;
-it respects refresh intervals and does not execute custom commands. Add
-`--semantic` to update the passage index, and `--cached-only` to skip Git work.
-Those last two flags require ranked search to be enabled. `--cached-only` cannot
-be combined with `--force` or `--all`.
+it respects refresh intervals and does not execute custom commands. Enabled
+ranked search and embeddings are updated by default; `--no-semantic` skips them.
+`--semantic` explicitly requires enabled search. `--cached-only` also requires
+enabled search and skips Git work; it cannot be combined with `--force`, `--all`
+or `--no-semantic`.
+
+The MCP `update_source` tool prepares one browse or cached repository source,
+using `source_id` or `index`/`path`. Ranked searches are read-only and return
+scoped update hints when their index coverage is stale or missing. See
+[explicit MCP updates](updating.md#explicit-updates-from-an-mcp-client).
 
 Use `update --discovery --wait` to prepare metadata embeddings without indexing
 document bodies or acquiring repositories referenced only by content entries.
@@ -44,6 +50,7 @@ optional local provider configured in `embedding.startup`. See
 | `list_indexes`     | List registry roots                                                  |
 | `list_docs`        | Browse one level or retrieve full source guidance                    |
 | `search_docs`      | Search a source, or search globally when ranked search is configured |
+| `update_source`    | Explicitly prepare one source and its configured embeddings          |
 | `read_doc`         | Read a listed document                                               |
 | `read_file`        | Read a repo-relative file using an entry's repository                |
 | `read_url`         | Read a supported GitHub/GitLab/Codeberg-style file URL               |
@@ -86,10 +93,12 @@ See [global search](semantic-search.md#search-globally) for work limits, missing
 coverage and per-hit source routes.
 
 Semantic and hybrid requests fail with MCP `isError` when the provider fails;
-incomplete embeddings return `status: preparing`. Explicit `fallback: keyword`
-permits degraded results with a warning. Responses report requested and used
-modes, semantic readiness, coverage and truncation. Use each hit's `read` route,
-file and line range with its snapshot token to inspect the evidence.
+missing document indexes or embeddings return `status: update_required` with
+scoped update hints. Provider startup can return `status: preparing`. Explicit
+`fallback: keyword` permits degraded results with a warning when keyword
+coverage is usable. Responses report requested and used modes, semantic
+readiness, coverage and truncation. Use each hit's `read` route, file and line
+range with its snapshot token to inspect the evidence.
 
 `discover_sources` supports the same `auto`, `keyword`, `semantic` and `hybrid`
 modes and explicit keyword fallback. Discovery ranks metadata using its own
@@ -99,10 +108,17 @@ cached vectors; it does not search document bodies. Set
 ## Acquisition and snapshots
 
 Search, read and listing tools accept `freshness` (`cached_ok` by default, or
-`require_fresh`) and `refresh_wait_ms` (1–30000, default 5000). Expected
-acquisition delays return `status: preparing` and a retry delay. Global search
-uses `cached_ok`; its preparation budget covers cached inventory validation, and
-its query execution has a separate configurable deadline.
+`require_fresh`) and `refresh_wait_ms` (1–30000, default 5000). Ranked searches
+never refresh repositories or build document embeddings; check their warnings
+and freshness metadata and use explicit updates when needed. Reads, listings and
+legacy searches can acquire content, returning `status: preparing` and a retry
+delay while acquisition runs. Global search uses `cached_ok`; its preparation
+budget covers cached inventory validation, and its query execution has a
+separate configurable deadline.
+
+`update_source` accepts `refresh_wait_ms` from 1–30000, default 30000, to bound
+preparation of one source. Repeat the same call if it returns `preparing`, then
+repeat the search. Completed embeddings are reused across calls.
 
 Ready responses include a `snapshot` token and freshness metadata. Source
 requests list up to eight repositories plus total/stale counts; global searches

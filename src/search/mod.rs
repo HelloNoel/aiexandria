@@ -9,10 +9,10 @@ pub(crate) mod response;
 mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod updates;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
@@ -62,9 +62,6 @@ struct Inner {
     cache: Arc<RepoCache>,
     store: store::Store,
     locks: PathBuf,
-    wake: Mutex<bool>,
-    condition: Condvar,
-    embedding_demand: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -123,53 +120,8 @@ impl SearchService {
                 cache,
                 store,
                 locks,
-                wake: Mutex::new(true),
-                condition: Condvar::new(),
-                embedding_demand: AtomicBool::new(false),
             }),
         })
-    }
-
-    /// One lightweight coordinator per MCP process. SQLite and file locks coalesce
-    /// work across processes; no daemon or model download is started here.
-    pub fn start(&self) {
-        let weak = Arc::downgrade(&self.inner);
-        std::thread::spawn(move || {
-            while let Some(inner) = weak.upgrade() {
-                let service = Self { inner };
-                if let Err(error) = service.update_inner(
-                    None,
-                    &[],
-                    None,
-                    Instant::now() + Duration::from_secs(120),
-                    service.inner.embedding_demand.load(Ordering::Acquire),
-                ) {
-                    tracing::warn!(%error, "cached search indexing failed");
-                }
-                let guard = service.inner.wake.lock().unwrap();
-                let (mut guard, _) = service
-                    .inner
-                    .condition
-                    .wait_timeout_while(guard, Duration::from_secs(30), |wake| !*wake)
-                    .unwrap();
-                *guard = false;
-                drop(guard);
-                // Do not let the background worker keep an otherwise-unused server alive.
-                if Arc::strong_count(&service.inner) == 1 {
-                    break;
-                }
-            }
-        });
-    }
-
-    pub fn wake(&self) {
-        *self.inner.wake.lock().unwrap() = true;
-        self.inner.condition.notify_one();
-    }
-
-    fn request_embeddings(&self) {
-        self.inner.embedding_demand.store(true, Ordering::Release);
-        self.wake();
     }
 
     pub fn descriptor(&self, id: &str) -> Result<Descriptor> {
@@ -292,11 +244,7 @@ impl SearchService {
         if Instant::now() >= deadline {
             return Err(AIexError::RefreshPending);
         }
-        self.inner
-            .store
-            .publish(&corpus, self.inner.config.chunk_bytes)?;
         corpus.documents.clear();
-        self.wake();
         Ok(Prepared {
             service: self.clone(),
             corpus,
@@ -310,7 +258,7 @@ impl SearchService {
         command: Option<&str>,
         deadline: Instant,
     ) -> Result<UpdateReport> {
-        self.update_inner(index, path, command, deadline, true)
+        self.update_inner(index, path, command, deadline)
     }
 
     fn update_inner(
@@ -319,7 +267,6 @@ impl SearchService {
         path: &[String],
         command: Option<&str>,
         deadline: Instant,
-        embed: bool,
     ) -> Result<UpdateReport> {
         let cache = self
             .inner
@@ -397,12 +344,58 @@ impl SearchService {
                 Err(error) => report.errors.push(error.to_string()),
             }
         }
-        if !embed {
-            return Ok(report);
+        self.embed_sources(&prepared, deadline, &mut report)?;
+        if let Some(_owner) = try_lock(&self.inner.locks.join("embeddings.lock"))? {
+            self.inner.store.collect_vectors(
+                self.inner
+                    .config
+                    .embedding
+                    .as_ref()
+                    .map(|p| p.identity())
+                    .as_deref(),
+            )?;
         }
+        Ok(report)
+    }
+
+    /// Explicit preparation of one source; never inventories or indexes siblings.
+    pub fn update_source(
+        &self,
+        descriptor: Descriptor,
+        cache: &RepoCache,
+        deadline: Instant,
+    ) -> Result<UpdateReport> {
+        let corpus = corpus::prepare(
+            cache,
+            &self.inner.registry,
+            descriptor,
+            &self.inner.config,
+            deadline,
+        )?;
+        let mut report = UpdateReport {
+            indexed_sources: 1,
+            changed_sources: usize::from(
+                self.inner
+                    .store
+                    .publish(&corpus, self.inner.config.chunk_bytes)?,
+            ),
+            partial_sources: usize::from(
+                corpus.coverage.limited || corpus.coverage.missing_files > 0,
+            ),
+            ..Default::default()
+        };
+        self.embed_sources(&[corpus.descriptor.id], deadline, &mut report)?;
+        Ok(report)
+    }
+
+    fn embed_sources(
+        &self,
+        prepared: &[String],
+        deadline: Instant,
+        report: &mut UpdateReport,
+    ) -> Result<()> {
         let Some(provider) = &self.inner.config.embedding else {
-            self.inner.store.collect_vectors(None)?;
-            return Ok(report);
+            return Ok(());
         };
         let model = provider.identity();
         let Some(_owner) = try_lock(&self.inner.locks.join("embeddings.lock"))? else {
@@ -415,11 +408,10 @@ impl SearchService {
                         .is_ok_and(|v| !v.is_empty())
                 })
                 .count();
-            return Ok(report);
+            return Ok(());
         };
-        self.inner.store.collect_vectors(Some(&model))?;
         for id in prepared {
-            if let Some(error) = self.inner.store.failure(&id, &model)? {
+            if let Some(error) = self.inner.store.failure(id, &model)? {
                 // A provider may have just been started outside this process.
                 // Successful readiness overrides the old 30-second failure.
                 match lifecycle::ensure_started(
@@ -427,7 +419,7 @@ impl SearchService {
                     deadline.min(Instant::now() + Duration::from_secs(provider.timeout_secs)),
                     false,
                 ) {
-                    Ok(()) => self.inner.store.set_failure(&id, &model, None)?,
+                    Ok(()) => self.inner.store.set_failure(id, &model, None)?,
                     Err(_) => {
                         let diagnostic = provider::cached_diagnostic(&error);
                         if diagnostic["code"] == "provider_starting" {
@@ -442,9 +434,9 @@ impl SearchService {
                 }
             }
             loop {
-                let missing = self.inner.store.missing(&id, &model, 8)?;
+                let missing = self.inner.store.missing(id, &model, 8)?;
                 if missing.is_empty() {
-                    self.inner.store.set_failure(&id, &model, None)?;
+                    self.inner.store.set_failure(id, &model, None)?;
                     break;
                 }
                 if Instant::now() >= deadline {
@@ -471,7 +463,7 @@ impl SearchService {
                     Ok(()) => report.embedded_chunks += keys.len(),
                     Err(error) => {
                         self.inner.store.set_failure(
-                            &id,
+                            id,
                             &model,
                             Some(&provider::diagnostic(&error).to_string()),
                         )?;
@@ -485,7 +477,7 @@ impl SearchService {
                 }
             }
         }
-        Ok(report)
+        Ok(())
     }
 }
 
@@ -504,29 +496,24 @@ impl Prepared {
         let inner = &self.service.inner;
         let mode = requested.resolve(inner.config.embedding.is_some());
         let id = &self.corpus.descriptor.id;
+        if inner.store.generation(id)?.as_deref() != Some(&self.corpus.generation) {
+            return Ok(updates::required(&self.corpus.descriptor, requested, mode));
+        }
         let mut semantic = json!({"status":"not_configured"});
         let mut used = Mode::Keyword;
         let mut embedding = None;
         let mut model = String::new();
+        let mut needs_update = false;
         if mode != Mode::Keyword {
             if let Some(provider) = &inner.config.embedding {
                 model = provider.identity();
                 if !inner.store.missing(id, &model, 1)?.is_empty() {
-                    semantic = json!({"status":"preparing"});
+                    needs_update = true;
+                    semantic = json!({"status":"update_required"});
                     if let Some(error) = inner.store.failure(id, &model)? {
-                        if provider.probe(Duration::from_secs(1)).is_ok() {
-                            inner.store.set_failure(id, &model, None)?;
-                        } else {
-                            semantic = provider::cached_diagnostic(&error);
-                            semantic["status"] =
-                                json!(if semantic["code"] == "provider_starting" {
-                                    "preparing"
-                                } else {
-                                    "unavailable"
-                                });
-                        }
+                        semantic = provider::cached_diagnostic(&error);
+                        semantic["status"] = json!("unavailable");
                     }
-                    self.service.request_embeddings();
                 } else if self.corpus.coverage.indexed_files > 0 {
                     let priority = lock_file(&inner.locks.join("query-priority.lock"))?;
                     priority.lock_shared()?;
@@ -566,6 +553,9 @@ impl Prepared {
             response["path"] = json!(self.corpus.descriptor.route.path);
         }
         response = response::finish(response, requested, mode, fallback);
+        if needs_update {
+            updates::warn(&mut response, &[&self.corpus.descriptor]);
+        }
         if matches!(response["status"].as_str(), Some("ready" | "degraded")) {
             let mut hits = inner.store.query(
                 &self.corpus,
@@ -590,6 +580,50 @@ pub fn bounded(mut value: Value, max_bytes: usize) -> Result<String> {
             return Ok(body);
         }
         value["truncated"] = json!(true);
+        // Large scopes can need many updates. Keep an actionable hint within
+        // the same output budget as hits, and report how many hints were omitted.
+        if let Some(warnings) = value.get_mut("warnings").and_then(Value::as_array_mut) {
+            if let Some(warning) = warnings
+                .iter_mut()
+                .find(|w| w["sources"].as_array().is_some_and(|s| s.len() > 1))
+            {
+                warning["sources"].as_array_mut().unwrap().pop();
+                warning["more_sources"] = json!(warning["more_sources"].as_u64().unwrap_or(0) + 1);
+                continue;
+            }
+        }
+        // Keep status, coverage and callable arguments; trim repeated prose in
+        // update advisories before rejecting a small response budget.
+        if value["warnings"].as_array().is_some_and(|warnings| {
+            warnings
+                .iter()
+                .any(|w| w["code"] == "search_index_outdated")
+        }) {
+            if value.as_object_mut().unwrap().remove("message").is_some() {
+                continue;
+            }
+            if value["error"]["code"] == "embeddings_missing"
+                && value["error"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("action")
+                    .is_some()
+            {
+                continue;
+            }
+            if let Some(warning) = value["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|w| {
+                    w["code"] == "search_index_outdated"
+                        && w["message"].as_str().is_some_and(|s| s.len() > 50)
+                })
+            {
+                warning["message"] = json!("Call update_source for current coverage.");
+                continue;
+            }
+        }
         let Some(hits) = value.get_mut("hits").and_then(Value::as_array_mut) else {
             return Err(AIexError::Other(
                 "search response metadata exceeds output budget".into(),

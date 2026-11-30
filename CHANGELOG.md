@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.6.0 — 2026-11-30
+
+- Make ranked document searches read-only. Remove periodic/background corpus
+  indexing; stale or missing indexes and embeddings return explicit update hints
+  instead of starting collection-wide work.
+- Add the MCP `update_source` tool for bounded, resumable preparation of one
+  browse or cached repository source. Reuse unchanged content and embeddings,
+  preserve source authorization, and leave unrelated sources untouched.
+- Include enabled ranked search and configured embeddings in `aiexandria update`
+  by default. Add `--no-semantic` for repository-only updates; retain
+  `--semantic` as an explicit configuration requirement. `--cached-only` no
+  longer needs it.
+
+### Upgrade notes
+
+- Restart MCP clients to load the new `update_source` tool. When ranked search
+  returns `update_required`, follow its scoped update hint if current coverage
+  is needed, then repeat the search. Repeating search alone no longer builds
+  document indexes or embeddings. Global results can retain usable hits while
+  warning about excluded stale or missing sources.
+- Existing search caches are reused. Prepare a collection with
+  `aiexandria update --wait --timeout 30m`; add `--all` to include uncached
+  repositories. Use the same registry, cache and search configuration as MCP.
+- Scheduled updates now include configured indexing and embedding work. Add
+  `--no-semantic` to retain repository-only behavior. Query embeddings and
+  discovery metadata embeddings still use the configured provider as needed;
+  this change removes automatic document indexing.
+- Registries, Pinakes indexes, custom commands and search configuration remain
+  compatible. No embedding provider or model is installed automatically.
+
 ## 0.5.0 — 2026-11-24
 
 - Prefer ranked natural-language search: omitted mode selects auto (hybrid with

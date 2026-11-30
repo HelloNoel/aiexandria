@@ -159,7 +159,7 @@ fn mcp_stdio_round_trip() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 7);
+    assert_eq!(names.len(), 8);
     let search_schema = list["result"]["tools"]
         .as_array()
         .unwrap()
@@ -174,6 +174,7 @@ fn mcp_stdio_round_trip() {
         "read_file",
         "read_url",
         "search_docs",
+        "update_source",
         "discover_sources",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");

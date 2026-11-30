@@ -48,6 +48,30 @@ fn completed(output: std::process::Output) -> Value {
 }
 
 #[test]
+fn update_indexes_enabled_search_by_default_and_supports_an_explicit_opt_out() {
+    let root = Fixture::new("sha1", true);
+    let registry = register(&root, None);
+    let repositories_only = completed(update(&root, &registry, &["--all", "--no-semantic"]));
+    assert!(repositories_only.get("search").is_none());
+    assert!(!root.cache.root().join("search").exists());
+
+    let indexed = completed(update(&root, &registry, &["--all"]));
+    assert!(indexed["search"]["indexed_sources"].as_u64().unwrap() > 0);
+    assert!(indexed["search"]["changed_sources"].as_u64().unwrap() > 0);
+    let unchanged = completed(update(&root, &registry, &["--cached-only"]));
+    assert_eq!(unchanged["search"]["changed_sources"], 0);
+    assert_eq!(unchanged["search"]["embedded_chunks"], 0);
+    for incompatible in ["--cached-only", "--semantic"] {
+        assert_eq!(
+            update(&root, &registry, &["--no-semantic", incompatible])
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+}
+
+#[test]
 fn all_prepares_uncached_sources_with_selective_docs_full_commands_and_scope_filters() {
     let root = Fixture::new("sha1", true);
     let doc = Fixture::new("sha1", true);
@@ -76,7 +100,11 @@ fn all_prepares_uncached_sources_with_selective_docs_full_commands_and_scope_fil
     git(&root.repo, &["commit", "-m", "nested sources"]);
     let registry = register(&root, Some(&other));
 
-    let ordinary = completed(update(&root, &registry, &["--index", "docs"]));
+    let ordinary = completed(update(
+        &root,
+        &registry,
+        &["--index", "docs", "--no-semantic"],
+    ));
     assert_eq!(ordinary["skipped"], 3);
     for fixture in [&doc, &command, &outside, &other] {
         assert!(root.cache.state(&fixture.origin).is_none());

@@ -147,13 +147,14 @@ mode and fallback when using a cursor. Ordering, discovery modes, warnings and
 metadata coverage stay fixed while paging; pages do not query the embedding
 provider again. Cursors are temporary.
 
-Source searches use complete cached snapshots while due refreshes run in the
-background. Cold acquisition waits up to five seconds by default. A `preparing`
-response means the requested search is not ready: wait for `retry_after_ms`,
-retry a bounded number of times, or prepare the source with
-[aiexandria update](updating.md). Failed acquisitions remain explicit errors;
-available cached content can still be used after a failed refresh. Avoid
-one-second retry loops.
+Ranked source searches use the existing index without starting repository or
+document-embedding updates. An `update_required` response or stale-coverage
+warning includes `update_source` arguments when the affected source is known.
+Call that tool only when current coverage is needed, then repeat the search. The
+tool resumes incomplete work across calls. Use [aiexandria update](updating.md)
+for collection-wide preparation. Reads and custom-command searches still use
+complete cached snapshots while due refreshes run in the background; their
+`preparing` responses include retry guidance.
 
 `refresh_wait_ms` accepts 1–30000 milliseconds; it bounds preparation separately
 from command execution or query embedding. Pass a returned `snapshot` to

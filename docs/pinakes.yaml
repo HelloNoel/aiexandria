@@ -1,9 +1,9 @@
 version: 1
-name: AIexandria v0.5.0
+name: AIexandria v0.6.0
 description: >
-  AIexandria v0.5.0 user guide: installation, public defaults, custom registries,
+  AIexandria v0.6.0 user guide: installation, public defaults, custom registries,
   hybrid source discovery, ranked and global search, local embedding-provider
-  startup, repository updates, and troubleshooting.
+  startup, explicit scoped indexing, repository updates, and troubleshooting.
 entries:
   - id: getting-started
     name: Getting started
@@ -37,12 +37,12 @@ entries:
     path: docs/configuration.md
   - id: reference
     name: Reference
-    description: CLI options, environment variables, and seven MCP tools.
+    description: CLI options, environment variables, and eight MCP tools.
     kind: doc
     path: docs/reference.md
   - id: updating
     name: Prepare and update repositories
-    description: Prewarm sources, share refresh jobs, schedule updates with cron, systemd or launchd.
+    description: Prepare one source with update_source or index the collection with CLI and scheduled updates.
     kind: doc
     path: docs/updating.md
 

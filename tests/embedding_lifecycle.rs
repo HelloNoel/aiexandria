@@ -486,7 +486,7 @@ fn mcp_demand_starts_provider_and_failures_are_visible_in_both_representations()
         .command()
         .arg("--registry")
         .arg(&registry)
-        .args(["update", "--all", "--wait", "--json"])
+        .args(["update", "--all", "--no-semantic", "--wait", "--json"])
         .output()
         .unwrap();
     success(update);
@@ -499,14 +499,14 @@ fn mcp_demand_starts_provider_and_failures_are_visible_in_both_representations()
     );
     assert_eq!(
         ranked_value(&first.search("keyword", "none"))["status"],
-        "ready"
+        "update_required"
     );
     assert_eq!(
         fixture.started(),
         0,
         "listing, keyword discovery and keyword search must not load a model"
     );
-    // Discovery and document search share the same endpoint owner.
+    // Discovery and explicit document updates share the same endpoint owner.
     first.rpc(
         "tools/call",
         json!({"name":"discover_sources","arguments":{"query":"Certificates"}}),
@@ -515,6 +515,10 @@ fn mcp_demand_starts_provider_and_failures_are_visible_in_both_representations()
     second.search("hybrid", "none");
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
+        first.rpc(
+            "tools/call",
+            json!({"name":"update_source", "arguments":{"index":"docs", "refresh_wait_ms":5000}}),
+        );
         let result = first.search("auto", "none");
         let value = ranked_value(&result);
         if value["status"] == "ready" {

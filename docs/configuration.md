@@ -1,6 +1,6 @@
 # Configuration and troubleshooting
 
-AIexandria v0.5.0 requires Git 2.43.7 or newer. Existing registries continue to
+AIexandria v0.6.0 requires Git 2.43.7 or newer. Existing registries continue to
 work; ranked search is configured separately and is optional.
 
 ## Registry selection
@@ -98,13 +98,18 @@ executable.
 reported failures before interpreting an empty response as absence of
 documentation.
 
-**Search returns preparing:** the requested content is not ready yet. This is a
-normal tool response; no search ran. Retry after the suggested delay a bounded
-number of times, or prewarm the source with [aiexandria update](updating.md).
-Cached searches return available content while due refreshes run in the
-background. Use freshness=require_fresh only when a fresh scheduled check
-matters. refresh_wait_ms accepts 1–30000 milliseconds (default 5000); command
-execution has a separate timeout.
+**Search returns update_required:** the existing index is missing content or
+embeddings for the requested source. Call `update_source` using the returned
+arguments if current coverage is needed, then repeat the search. Repeating
+ranked search alone does not start indexing. For the whole collection, use
+[aiexandria update](updating.md).
+
+**Search returns preparing:** a provider is starting or an explicit acquisition
+is still active. Follow the indicated action and retry delay a bounded number of
+times. Reads and custom-command searches can use cached snapshots while due
+refreshes run in the background. Ranked searches are read-only. refresh_wait_ms
+accepts 1–30000 milliseconds (default 5000 for search); command execution has a
+separate timeout.
 
 Failed acquisitions return explicit tool errors. Cached content remains usable
 after a refresh failure, with freshness metadata. Pending preparation is not an

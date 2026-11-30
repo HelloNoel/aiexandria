@@ -3,11 +3,11 @@
 Use `aiexandria update` to prepare documentation before a session or on a
 schedule. Git 2.43.7 or newer is required.
 
-Searches and reads use complete cached snapshots while due refreshes run in the
-background. A first visit still needs to download the requested content. Use
-update before a session to prepare frequently used sources. These examples use
-the built-in public collection; if you have a custom registry,
-[add the public-docs entry](adding-documentation.md) first:
+Ranked searches use the existing index and return update hints when coverage is
+stale or missing. Reads and custom-command searches can still acquire content
+and refresh due repositories. Use update before a session to prepare frequently
+used sources. These examples use the built-in public collection; if you have a
+custom registry, [add the public-docs entry](adding-documentation.md) first:
 
 ```sh
 aiexandria update
@@ -22,6 +22,42 @@ ID. For a source with a custom search command, add --command-id with its actual
 command entry ID; this prepares the complete repository, required submodules,
 and a command copy without executing the search. Use the same registry, auth,
 cache and Git options as your MCP server.
+
+When ranked search is enabled in `search.yaml`, updates also prepare the keyword
+index and configured document embeddings. This includes all eligible cached
+sources in the selected scope. Use `--no-semantic` to refresh repositories only.
+`--semantic` remains available to require an enabled search configuration. For a
+large collection, allow enough time to finish:
+
+```sh
+aiexandria update --wait --timeout 30m
+```
+
+## Explicit updates from an MCP client
+
+Models can call `update_source` with a discovered browse/cached repository
+`source_id`, or an `index` and `path` for one browse source:
+
+```json
+{
+  "index": "public-docs",
+  "path": ["languages", "nodejs"],
+  "refresh_wait_ms": 30000
+}
+```
+
+This refreshes and indexes that source only, including configured embeddings. It
+does not index child or sibling sources or execute custom commands. Each call
+has a bounded work budget. If its status is `preparing`, repeat the same update
+call to resume; completed embeddings are reused. Then repeat the search. An
+unchanged, fully indexed source performs no index rewrite or document embedding
+calls.
+
+Ranked search warnings include exact `update_source` arguments when the affected
+source is known. Searches never start this work themselves. Global search can
+return usable indexed hits with a warning about other missing coverage. Sources
+whose indexed membership or revision no longer matches the cache are excluded
+until updated, and removed sources remain inaccessible.
 
 ## Prepare discovery metadata
 
@@ -41,10 +77,10 @@ coverage. Incomplete preparation returns a nonzero exit code.
 
 Without `--wait`, the command makes bounded progress; rerun it or use `--wait`
 to finish. It accepts `--index` and `--timeout`. Combining `--discovery` with
-`--all`, `--semantic`, `--cached-only`, `--path`, `--command-id`, `--force` or
-`--dry-run` is rejected to keep metadata preparation distinct from document
-acquisition. [Source discovery](source-discovery.md) explains the modes and
-keyword opt-out.
+`--all`, `--semantic`, `--no-semantic`, `--cached-only`, `--path`,
+`--command-id`, `--force` or `--dry-run` is rejected to keep metadata
+preparation distinct from document acquisition.
+[Source discovery](source-discovery.md) explains the modes and keyword opt-out.
 
 ## Prepare all sources
 
@@ -76,8 +112,9 @@ newly added sources too. The existing campaign lock, deadlines and concurrency
 limits apply.
 
 `--all` does not force a remote refresh: add `--force` to check sources
-immediately regardless of their refresh interval. It does not enable embeddings:
-add `--semantic` for that. It cannot be combined with `--cached-only`.
+immediately regardless of their refresh interval. Embeddings follow the enabled
+search configuration unless `--no-semantic` is set. `--all` cannot be combined
+with `--cached-only`.
 
 `update --all --dry-run --json` reports the requested scope and cached
 repository count without network access. It cannot enumerate repositories hidden
@@ -86,11 +123,11 @@ behind uncached metadata or estimate download size.
 For regular updates after preparation, use:
 
 ```sh
-aiexandria update --semantic --wait --timeout 30m
+aiexandria update --wait --timeout 30m
 ```
 
-Omit `--semantic` if ranked search is disabled. Unchanged passages reuse their
-existing embeddings.
+Enabled ranked search and configured embeddings are included automatically.
+Unchanged passages reuse their existing embeddings.
 
 ## Refresh and coordinate updates
 
@@ -111,14 +148,15 @@ completed/no work or an explicit already_running skip; 1 means operational
 failure or incomplete work; 2 means invalid options/configuration. Report counts
 describe checked, unchanged, and skipped work, with errors when applicable.
 
-Searches and updates share acquisitions. There are at most four active
-repository jobs across cooperating processes, including at most two background
-jobs. An interactive request promotes a queued job and joins its work. It does
-not restart an active fetch. Cached reads remain available throughout. Command
-copies are prepared in the background and retained for the next request, with at
-most two concurrent disk copies. A request timeout stops waiting; a repository
-job has its own 120-second limit, configurable with --repo-timeout. The update
-command's --timeout bounds its entire campaign and cancels only jobs it owns.
+Reads, legacy searches and updates share acquisitions. There are at most four
+active repository jobs across cooperating processes, including at most two
+background jobs. An interactive request promotes a queued job and joins its
+work. It does not restart an active fetch. Cached reads remain available
+throughout. Command copies are prepared in the background and retained for the
+next request, with at most two concurrent disk copies. A request timeout stops
+waiting; a repository job has its own 120-second limit, configurable with
+--repo-timeout. The update command's --timeout bounds its entire campaign and
+cancels only jobs it owns.
 
 ## Schedule an update
 
@@ -186,11 +224,11 @@ account and explicit executable paths.
 
 ## Index cached documentation
 
-With [ranked search configured](semantic-search.md), add --semantic to update
-the passage index after repository preparation. Add --cached-only to skip all
-Git work. Both use the same campaign lock as normal updates. Search reports
-include pending embeddings, missing metadata and partial coverage; preparing and
-partial exit with status 1.
+With [ranked search configured](semantic-search.md), updates prepare the passage
+index after repository preparation by default. Add --cached-only to skip all Git
+work. Both use the same campaign lock as normal updates. Search reports include
+pending embeddings, missing metadata and partial coverage; preparing and partial
+exit with status 1.
 
 A failed repository acquisition does not prevent the search-index phase from
 processing other available sources, provided the campaign has time remaining.

@@ -95,6 +95,16 @@ impl Store {
     /// Atomically replace membership/FTS rows; content-addressed vectors survive.
     pub fn publish(&self, corpus: &Corpus, chunk_bytes: usize) -> Result<bool> {
         let mut db = self.connection()?;
+        // The common no-change path must not take a write lock or rewrite metadata.
+        let descriptor = serde_json::to_string(&corpus.descriptor).unwrap();
+        let coverage = serde_json::to_string(&corpus.coverage).unwrap();
+        if db.query_row(
+            "SELECT 1 FROM sources WHERE id=?1 AND generation=?2 AND descriptor=?3 AND coverage=?4",
+            params![corpus.descriptor.id, corpus.generation, descriptor, coverage],
+            |_| Ok(()),
+        ).optional().map_err(db_error)?.is_some() {
+            return Ok(false);
+        }
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_error)?;

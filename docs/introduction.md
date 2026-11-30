@@ -18,10 +18,11 @@ publish a repository to try it.
 - [Configure and troubleshoot](configuration.md).
 - [Look up commands and tools](reference.md).
 
-This guide describes **v0.5.0**. This release adds hybrid source discovery,
-automatic local embedding-provider startup, and explicit semantic-search
-failures. Search defaults prefer hybrid retrieval when a provider is configured.
-It requires Git 2.43.7 or newer.
+This guide describes **v0.6.0**. Ranked searches use the existing index and
+return explicit update hints. The MCP `update_source` tool prepares one source,
+while `aiexandria update` includes enabled indexing and embeddings by default.
+Hybrid retrieval remains the default when a provider is configured. Git 2.43.7
+or newer is required.
 
 Discovery and the public starter collection were introduced in v0.3.0. The
 [v0.3.0 guide](https://github.com/HelloNoel/aiexandria/blob/v0.3.0/docs/getting-started.md)

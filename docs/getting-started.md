@@ -1,7 +1,7 @@
 # Getting started
 
 This guide takes you from installation to reading a real document with
-AIexandria v0.5.0. The public starter collection requires no Git hosting account
+AIexandria v0.6.0. The public starter collection requires no Git hosting account
 or search service.
 
 ## 1. Install
@@ -10,7 +10,7 @@ Install [Git 2.43.7 or newer](https://git-scm.com/install/) and make sure it is
 on your MCP client's PATH. Check it with `git --version`.
 
 Download your platform's archive from the
-[v0.5.0 release](https://github.com/HelloNoel/aiexandria/releases/tag/v0.5.0),
+[v0.6.0 release](https://github.com/HelloNoel/aiexandria/releases/tag/v0.6.0),
 extract it, and put the executable on PATH. See [installation](installation.md)
 for platform-specific commands and checksum verification.
 
@@ -18,9 +18,9 @@ for platform-specific commands and checksum verification.
 aiexandria --version
 ```
 
-The output should report 0.5.0. This release adds hybrid source discovery,
-optional embedding-provider startup and explicit semantic-search failures. The
-public starter collection works without an embedding provider.
+The output should report 0.6.0. This release makes document indexing explicit:
+ranked searches use prepared content, and update tools prepare missing coverage.
+The public starter collection works without an embedding provider.
 
 ## 2. Connect your assistant
 
@@ -61,7 +61,7 @@ A precise tool-level check uses read_doc with:
 }
 ```
 
-It should return this guide and identify v0.5.0. The first call may wait while
+It should return this guide and identify v0.6.0. The first call may wait while
 AIexandria acquires its help repository.
 
 Then try:
@@ -79,9 +79,11 @@ does not clone all 20 upstream repositories at startup.
 explicit registry, or an existing registry at the default location, replaces the
 built-in defaults. Existing installations keep their own collection.
 
-A successful connection does not mean every source is cached. On a slow first
-search, a `preparing` response means acquisition is still running; retry after
-the suggested delay. See [troubleshooting](configuration.md#common-problems).
+A successful connection does not mean every source is cached. Ranked searches
+report `update_required` when a source needs preparation; call `update_source`
+using the returned hint, then repeat the search. Reads and custom commands may
+return `preparing` while acquisition runs. See
+[troubleshooting](configuration.md#common-problems).
 
 For conceptual questions and searches across repositories,
 [enable ranked search](semantic-search.md). Keyword search needs no model;
@@ -89,5 +91,5 @@ semantic and hybrid search use an embedding provider you configure separately.
 
 We recommend [preparing frequently used sources](updating.md) during setup. To
 prepare the whole public collection, run
-`aiexandria update --all --index public-docs --wait --timeout 30m`; add
-`--semantic` after enabling ranked search.
+`aiexandria update --all --index public-docs --wait --timeout 30m`. Enabled
+ranked search and configured embeddings are included by default.

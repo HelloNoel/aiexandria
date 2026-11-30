@@ -507,9 +507,15 @@ async fn ranked_requests_validate_bounds_scopes_and_refresh_deadlines() {
     let gate = Gate::hold(&fixture.cached);
     let started = Instant::now();
     let result = fixture.search(json!({"source_id":source.id, "query":"Squirrels", "mode":"keyword", "freshness":"require_fresh", "refresh_wait_ms":60})).await.unwrap();
-    assert_pending(&result);
+    assert_eq!(
+        result.structured_content.unwrap()["status"],
+        "update_required"
+    );
     let result = fixture.search(json!({"index":"docs", "query":"Squirrels", "mode":"keyword", "freshness":"require_fresh", "refresh_wait_ms":60})).await.unwrap();
-    assert_pending(&result);
+    assert_eq!(
+        result.structured_content.unwrap()["status"],
+        "update_required"
+    );
     assert!(started.elapsed() < Duration::from_secs(1));
     drop(gate);
     fixture.finish_refresh(&fixture.origin).await;
@@ -553,9 +559,43 @@ async fn discovery_recommends_uncached_ranked_sources_without_running_commands()
     assert!(!cached.exists(), "discovery started a Git acquisition");
     let mut request = source["recommended_search"].clone();
     request["query"] = json!("Needle evidence");
-    let result = fixture.search(request).await.unwrap();
+    let result = fixture.search(request.clone()).await.unwrap();
     assert_ne!(result.is_error, Some(true));
     let result = result.structured_content.unwrap();
+    assert_eq!(result["status"], "update_required");
+    assert!(!cached.exists(), "ranked search started a Git acquisition");
+    let hint = &result["warnings"][0]["update"];
+    assert_eq!(hint["tool"], "update_source");
+    let updated = fixture
+        .server
+        .update_source(Parameters(
+            serde_json::from_value(hint["arguments"].clone()).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let value = updated.structured_content.as_ref().unwrap();
+    assert_eq!(value["status"], "ready", "{value}");
+    assert_eq!(value["search"]["indexed_sources"], 1);
+    assert_eq!(
+        value,
+        &serde_json::from_str::<Value>(&updated.content[0].as_text().unwrap().text).unwrap()
+    );
+    let unchanged = fixture
+        .server
+        .update_source(Parameters(
+            serde_json::from_value(hint["arguments"].clone()).unwrap(),
+        ))
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
+    assert_eq!(unchanged["search"]["changed_sources"], 0);
+    let result = fixture
+        .search(request)
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
     assert_eq!(result["mode_used"], "keyword");
     assert_eq!(result["hits"][0]["file"], "guide.md");
     let dir = fixture
@@ -568,6 +608,34 @@ async fn discovery_recommends_uncached_ranked_sources_without_running_commands()
         !dir.join("marker").exists(),
         "ranked acquisition executed a custom command"
     );
+}
+
+#[tokio::test]
+async fn explicit_source_updates_reject_unscoped_and_ambiguous_requests() {
+    let mut fixture = Fixture::with_files(RANKED, &[("guide.md", "Existing documentation.\n")]);
+    fixture.server = fixture
+        .server
+        .with_search(crate::search::config::SearchConfig {
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+    for request in [
+        json!({}),
+        json!({"index":"docs", "source_id":"cached:missing"}),
+        json!({"index":"docs", "refresh_wait_ms":0}),
+        json!({"index":"docs", "refresh_wait_ms":30001}),
+        json!({"index":"unknown"}),
+    ] {
+        assert!(
+            fixture
+                .server
+                .update_source(Parameters(serde_json::from_value(request.clone()).unwrap()))
+                .await
+                .is_err(),
+            "{request}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -67,7 +67,7 @@ impl Descriptor {
         Self {
             id: format!("cached:{}", digest(serde_json::to_vec(&(index, path, repo)).unwrap())),
             name: format!("{} — {name} ({}): repository documentation", level.find(id).map_or(name, |entry| entry.view.name.as_str()), repo.commit.as_deref().or(repo.tag.as_deref()).or(repo.branch.as_deref()).unwrap_or("default branch")),
-            description: format!("{}. {} Repository documentation selected automatically; its file scope differs from custom commands. Selecting this source can prepare its repository if uncached.", level.name, level.description.as_deref().unwrap_or("").chars().take(512).collect::<String>()),
+            description: format!("{}. {} Repository documentation selected automatically; its file scope differs from custom commands. Call update_source to prepare this repository if uncached; ranked searches use the existing index.", level.name, level.description.as_deref().unwrap_or("").chars().take(512).collect::<String>()),
             route: Route { index: index.into(), path: path.to_vec(), entry_id: id.into() }, repo: Some(repo.clone()),
         }
     }

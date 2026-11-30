@@ -49,6 +49,7 @@ pub struct Prepared {
     service: SearchService,
     pub(crate) sources: Vec<Source>,
     coverage: Coverage,
+    outdated: Vec<corpus::Descriptor>,
 }
 
 pub struct QueryOptions {
@@ -131,6 +132,7 @@ impl SearchService {
             ..Default::default()
         };
         let mut sources = Vec::new();
+        let mut outdated = Vec::new();
         let mut selected = HashSet::new();
         for descriptor in inventory.sources {
             if !self.supports(&descriptor.route.index, &descriptor.route.path)
@@ -148,7 +150,13 @@ impl SearchService {
             }
             // Re-resolve the current documents and their leased revisions; never trust
             // stored membership as read authority. Do not publish/re-embed on this path.
-            match corpus::prepare(&cache, &registry, descriptor, &self.inner.config, deadline) {
+            match corpus::prepare(
+                &cache,
+                &registry,
+                descriptor.clone(),
+                &self.inner.config,
+                deadline,
+            ) {
                 Ok(corpus) => {
                     coverage.partial_sources +=
                         usize::from(corpus.coverage.limited || corpus.coverage.missing_files > 0);
@@ -160,6 +168,7 @@ impl SearchService {
                         != Some(&corpus.generation)
                     {
                         coverage.pending_sources += 1;
+                        outdated.push(corpus.descriptor);
                         continue;
                     }
                     sources.push(Source {
@@ -176,7 +185,10 @@ impl SearchService {
                             .collect(),
                     });
                 }
-                Err(AIexError::RefreshPending) => coverage.pending_sources += 1,
+                Err(AIexError::RefreshPending) => {
+                    coverage.pending_sources += 1;
+                    outdated.push(descriptor);
+                }
                 Err(_) => coverage.unavailable_sources += 1,
             }
         }
@@ -184,11 +196,11 @@ impl SearchService {
             .iter()
             .filter(|id| !selected.contains(*id))
             .count();
-        self.wake();
         Ok(Prepared {
             service: self.clone(),
             sources,
             coverage,
+            outdated,
         })
     }
 }
@@ -211,11 +223,20 @@ impl Prepared {
         let mut semantic = json!({"status":"not_configured"});
         let mut vector = None;
         let mut model = String::new();
+        let mut needs_update: Vec<_> = self.outdated.iter().collect();
         if mode != Mode::Keyword {
             if let Some(provider) = &inner.config.embedding {
                 model = provider.identity();
-                semantic = json!({"status":"preparing"});
-                self.service.request_embeddings();
+                semantic = json!({"status":"update_required"});
+                for source in &self.sources {
+                    if !inner
+                        .store
+                        .missing(&source.descriptor.id, &model, 1)?
+                        .is_empty()
+                    {
+                        needs_update.push(&source.descriptor);
+                    }
+                }
                 if let Some(dimensions) = inner.store.dimensions(&model)? {
                     if !self.sources.is_empty() {
                         let priority = lock_file(&inner.locks.join("query-priority.lock"))?;
@@ -245,7 +266,7 @@ impl Prepared {
                         }
                     }
                 }
-                if vector.is_none() && semantic["status"] == "preparing" {
+                if vector.is_none() && semantic["status"] == "update_required" {
                     for source in &self.sources {
                         if let Some(error) = inner.store.failure(&source.descriptor.id, &model)? {
                             semantic = super::provider::cached_diagnostic(&error);
@@ -273,12 +294,21 @@ impl Prepared {
             },
         )?;
         let mut used = Mode::Keyword;
+        if result.changed_sources > 0 {
+            for source in &self.sources {
+                if inner.store.generation(&source.descriptor.id)?.as_deref()
+                    != Some(&source.generation)
+                    && !needs_update.iter().any(|s| s.id == source.descriptor.id)
+                {
+                    needs_update.push(&source.descriptor);
+                }
+            }
+        }
         if mode != Mode::Keyword && vector.is_some() {
-            semantic = json!({"status": if result.embedded_chunks == result.chunks_searched {"ready"} else {"partial"}});
+            semantic = json!({"status": if result.embedded_chunks == result.chunks_searched {"ready"} else {"update_required"}});
             used = mode;
         }
-        if mode != Mode::Keyword && semantic["status"] == "partial" {
-            self.service.request_embeddings();
+        if mode != Mode::Keyword && semantic["status"] == "update_required" {
             for source in &self.sources {
                 if let Some(error) = inner.store.failure(&source.descriptor.id, &model)? {
                     semantic = super::provider::cached_diagnostic(&error);
@@ -337,16 +367,17 @@ impl Prepared {
             value["status"] = json!(if coverage.limited {
                 "limited"
             } else if coverage.pending_sources > 0 {
-                "preparing"
+                "update_required"
             } else {
                 "unavailable"
             });
             value["mode_used"] = Value::Null;
-            value["message"] = json!("No current indexed sources were searched; prepare documentation with update --semantic, or narrow the requested scope.");
+            value["message"] = json!("No current indexed sources were searched. Call update_source for a selected source, or run aiexandria update for the collection.");
         }
         if value["status"] == "preparing" {
             value["retry_after_ms"] = json!(2000);
         }
+        super::updates::warn(&mut value, &needs_update);
         Ok(value)
     }
 }

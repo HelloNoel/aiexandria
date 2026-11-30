@@ -218,6 +218,29 @@ fn global_reports_uncached_roots_and_never_uses_obsolete_membership() {
     assert!(result["coverage"]["partial"].as_bool().unwrap());
     assert!(result["coverage"]["pending_sources"].as_u64().unwrap() > 0);
     assert!(result["hits"].as_array().unwrap().is_empty());
+    assert_eq!(result["warnings"][0]["code"], "search_index_outdated");
+    assert_eq!(result["index_freshness"]["indexing_started"], false);
+    assert!(result["warnings"][0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|source| source["update"]["tool"] == "update_source"));
+    let still_indexed = service
+        .inner
+        .store
+        .generation(&Descriptor::curated_id("first", &[]))
+        .unwrap();
+    let (again, _) = prepare(&service, &[], &[]);
+    let usable = again.execute("replicas", Mode::Keyword, 5).unwrap();
+    assert!(!usable["hits"].as_array().unwrap().is_empty());
+    assert_eq!(
+        service
+            .inner
+            .store
+            .generation(&Descriptor::curated_id("first", &[]))
+            .unwrap(),
+        still_indexed
+    );
     service
         .update(None, &[], None, Instant::now() + Duration::from_secs(10))
         .unwrap();
@@ -380,13 +403,23 @@ fn global_hybrid_requires_complete_vectors_and_offers_explicit_keyword_fallback(
         &[],
     );
     for source in inventory.sources {
+        let corpus = corpus::prepare(
+            &cache,
+            &service.inner.registry,
+            source,
+            &service.inner.config,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
         service
-            .prepare(source, &cache, Instant::now() + Duration::from_secs(10))
+            .inner
+            .store
+            .publish(&corpus, service.inner.config.chunk_bytes)
             .unwrap();
     }
     let (prepared, _) = prepare(&service, &[], &[]);
     let result = prepared.execute("transactions", Mode::Hybrid, 5).unwrap();
-    assert_eq!(result["status"], "preparing");
+    assert_eq!(result["status"], "update_required");
     assert!(result["mode_used"].is_null());
     assert!(result.get("hits").is_none());
     let fallback = prepared
@@ -395,7 +428,7 @@ fn global_hybrid_requires_complete_vectors_and_offers_explicit_keyword_fallback(
     assert_eq!(fallback["status"], "degraded");
     assert_eq!(fallback["mode_used"], "keyword");
     assert!(!fallback["hits"].as_array().unwrap().is_empty());
-    assert_eq!(result["semantic"]["status"], "partial");
+    assert_eq!(result["semantic"]["status"], "update_required");
     assert_eq!(result["coverage"]["partial"], true);
     assert!(
         result["coverage"]["embedded_chunks"].as_u64().unwrap()

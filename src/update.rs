@@ -53,7 +53,7 @@ impl UpdateOptions {
         let options = self;
         if options.cached_only && (options.semantic.is_none() || options.force || options.all) {
             return Err(AIexError::Other(
-                "--cached-only requires --semantic and cannot be combined with --force or --all"
+                "--cached-only requires enabled search and cannot be combined with --force or --all"
                     .into(),
             ));
         }

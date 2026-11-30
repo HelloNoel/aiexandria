@@ -5,7 +5,7 @@ MCP. Find relevant sources, search for passages, and read the original text with
 file, line and revision references.
 
 **[Get started](https://hellonoel.github.io/aiexandria/getting-started.html)** ·
-[Download v0.5.0](https://github.com/HelloNoel/aiexandria/releases/tag/v0.5.0) ·
+[Download v0.6.0](https://github.com/HelloNoel/aiexandria/releases/tag/v0.6.0) ·
 [User guide](docs/introduction.md)
 
 On Apple Silicon macOS or Linux with [Homebrew](https://brew.sh), install
@@ -34,9 +34,10 @@ repositories, branches, tags and pinned commits, including SHA-256 repositories.
   [ranked search](docs/semantic-search.md) for keyword, semantic and hybrid
   passages. Global ranked search combines indexed cached documentation across
   sources with bounded results and explicit coverage.
-- **Keep searches available:** read cached snapshots while due refreshes run in
-  the background. Use [aiexandria update](docs/updating.md) to prepare sources
-  ahead of time or on a schedule.
+- **Control indexing work:** ranked searches use the existing index and return
+  scoped update hints. Use the MCP `update_source` tool for one source, or
+  [aiexandria update](docs/updating.md) to prepare the collection ahead of time
+  or on a schedule.
 - **Compose collections:** combine team indexes while preserving repository
   references, command policies and each custom search command's query syntax.
 
@@ -47,11 +48,12 @@ or schedules are installed automatically. The starter collection includes
 selected pages, not complete upstream manuals, and a first visit can require a
 download.
 
-**Upgrading from v0.4.0:** search defaults now prefer hybrid retrieval with a
-configured provider. Semantic failures are explicit; request `fallback: keyword`
-to allow degraded results. Existing registries and custom searches continue to
-work. See the [release notes](release-notes.md) for discovery and provider
-setup.
+**Upgrading from v0.5.0:** ranked searches now use the existing index and return
+update hints when coverage is stale or missing. Use `update_source` for one
+source or `aiexandria update` for the collection; enabled indexing and
+embeddings are included by default. Add `--no-semantic` to scheduled commands
+that should only refresh repositories. See the [release notes](release-notes.md)
+for upgrade details.
 
 See [adding documentation](docs/adding-documentation.md),
 [configuration](docs/configuration.md), and

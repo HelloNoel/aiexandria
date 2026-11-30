@@ -54,13 +54,16 @@ of the server.
 
 Scoped and global requests revalidate current authority before querying a
 consistent database snapshot. Global search filters and deduplicates the
-eligible union before ranking, with bounded work and output. It does not acquire
-missing Git content or synchronously build document embeddings. Preserve the
-legacy search path for explicit custom commands and `deep: true`. Omitted mode
-otherwise selects auto: hybrid with a provider, keyword without one.
+eligible union before ranking, with bounded work and output. Ranked searches do
+not acquire Git content, build document embeddings or schedule indexing.
+Preserve the legacy search path for explicit custom commands and `deep: true`.
+Omitted mode otherwise selects auto: hybrid with a provider, keyword without
+one.
 
-Background indexing and update --semantic share embedding locks, incremental
-vector reuse and query priority. Corpus configuration is separate from Pinakes.
+Explicit MCP `update_source` calls and CLI updates share embedding locks,
+incremental vector reuse and query priority. The CLI includes enabled indexing
+by default; `--no-semantic` opts out. Searches report stale or missing coverage
+with scoped update hints. Corpus configuration is separate from Pinakes.
 Retrieval budget changes should not invalidate embeddings. Test exclusions,
 stale membership, aliases, partial vectors, deadlines and snapshot-bound
 follow-up reads when changing this subsystem.

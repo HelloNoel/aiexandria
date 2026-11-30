@@ -26,16 +26,21 @@ pub(crate) fn finish(
         return value;
     }
     let semantic = value["semantic"].clone();
+    let update_required = semantic["status"] == "update_required";
     let preparing = matches!(semantic["status"].as_str(), Some("preparing" | "partial"))
         || semantic["code"] == "provider_starting";
-    let code = semantic["code"].as_str().unwrap_or(if preparing {
+    let code = semantic["code"].as_str().unwrap_or(if update_required {
+        "embeddings_missing"
+    } else if preparing {
         "embeddings_pending"
     } else if semantic["status"] == "not_configured" {
         "embedding_not_configured"
     } else {
         "provider_unavailable"
     });
-    let reason = semantic["message"].as_str().unwrap_or(if preparing {
+    let reason = semantic["message"].as_str().unwrap_or(if update_required {
+        "Document embeddings are incomplete; call update_source."
+    } else if preparing {
         "The requested embedding search is still being prepared."
     } else {
         "Configure a working embedding provider in search.yaml."
@@ -43,11 +48,11 @@ pub(crate) fn finish(
     let diagnostic = json!({
         "code": code, "message":reason,
         "retryable": preparing || semantic["retryable"].as_bool().unwrap_or(false),
-        "action": if preparing { "Retry after preparation finishes, or explicitly request keyword fallback." } else { "Check aiexandria embedding status, repair or start the provider, and retry; alternatively request fallback: keyword." }
+        "action": if update_required { "Call update_source using the supplied source arguments, then repeat this search; alternatively request fallback: keyword." } else if preparing { "Retry after preparation finishes, or explicitly request keyword fallback." } else { "Check aiexandria embedding status, repair or start the provider, and retry; alternatively request fallback: keyword." }
     });
     value["phase"] = json!(if code == "provider_starting" {
         "provider_start"
-    } else if preparing {
+    } else if preparing || update_required {
         "document_embeddings"
     } else {
         "embedding"
@@ -58,7 +63,9 @@ pub(crate) fn finish(
         value["message"] = json!(format!("Embedding retrieval was not used. Returning explicitly permitted keyword results. {reason}"));
         value["warnings"] = json!([diagnostic]);
     } else {
-        value["status"] = json!(if preparing {
+        value["status"] = json!(if update_required {
+            "update_required"
+        } else if preparing {
             "preparing"
         } else {
             "unavailable"

@@ -75,14 +75,17 @@ enum Command {
         /// Respects --index/--path and does not force a refresh or execute commands.
         #[arg(long, conflicts_with = "cached_only")]
         all: bool,
-        /// Prepare ranked search and configured embeddings as part of this update.
-        #[arg(long)]
+        /// Require ranked search configuration (enabled search is indexed by default).
+        #[arg(long, conflicts_with = "no_semantic")]
         semantic: bool,
+        /// Refresh repositories without preparing ranked search or embeddings.
+        #[arg(long, conflicts_with_all = ["semantic", "cached_only", "discovery"])]
+        no_semantic: bool,
         /// Prepare source discovery metadata only; never scan document bodies.
         #[arg(long, conflicts_with_all = ["all", "semantic", "cached_only", "path", "command_id", "force", "dry_run"])]
         discovery: bool,
-        /// With --semantic, index existing content without Git acquisition.
-        #[arg(long, requires = "semantic", conflicts_with = "force")]
+        /// Index existing content without Git acquisition; requires enabled search.
+        #[arg(long, conflicts_with = "force")]
         cached_only: bool,
         #[arg(long)]
         index: Option<String>,
@@ -262,6 +265,7 @@ async fn run_subcommand(cli: &Cli, cmd: &Command) -> Result<()> {
         Command::Update {
             all,
             semantic,
+            no_semantic,
             discovery,
             cached_only,
             index,
@@ -306,16 +310,20 @@ async fn run_subcommand(cli: &Cli, cmd: &Command) -> Result<()> {
             }
             let options = aiexandria::update::UpdateOptions {
                 all: *all,
-                semantic: if *semantic {
-                    Some(usage(
+                semantic: if !*no_semantic {
+                    usage(
                         aiexandria::search::config::SearchConfig::load(
                             cli.search_config.as_deref(),
                         )
                         .map_err(Into::into)
                         .and_then(|c| {
-                            c.context("enable search in search.yaml before using --semantic")
+                            if *semantic || *cached_only {
+                                c.context("enable search in search.yaml before using --semantic or --cached-only").map(Some)
+                            } else {
+                                Ok(c)
+                            }
                         }),
-                    ))
+                    )
                 } else {
                     None
                 },

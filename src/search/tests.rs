@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use crate::auth::AuthConfig;
 use crate::cache::{RefreshPolicy, Selection};
@@ -138,6 +139,21 @@ impl Fixture {
             Freshness::CachedOk,
             Instant::now() + Duration::from_secs(20),
         );
+        // Existing retrieval tests explicitly seed their keyword index. Search
+        // itself must not publish it; read-only regressions call service.prepare directly.
+        let corpus = corpus::prepare(
+            &cache,
+            &self.registry,
+            descriptor.clone(),
+            &service.inner.config,
+            Instant::now() + Duration::from_secs(20),
+        )
+        .unwrap();
+        service
+            .inner
+            .store
+            .publish(&corpus, service.inner.config.chunk_bytes)
+            .unwrap();
         let prepared = service
             .prepare(descriptor, &cache, Instant::now() + Duration::from_secs(20))
             .unwrap();
@@ -419,7 +435,7 @@ fn hybrid_requires_embeddings_unless_fallback_is_explicit_and_validates_dimensio
     let descriptor = Descriptor::curated("public-docs", &[], &level);
     let (prepared, _) = f.prepare(&service, descriptor.clone());
     let result = prepared.execute("squirrels", Mode::Hybrid, 5).unwrap();
-    assert_eq!(result["status"], "preparing");
+    assert_eq!(result["status"], "update_required");
     assert!(result["mode_used"].is_null());
     assert!(result.get("hits").is_none());
     let fallback = prepared
@@ -428,12 +444,17 @@ fn hybrid_requires_embeddings_unless_fallback_is_explicit_and_validates_dimensio
     assert_eq!(fallback["status"], "degraded");
     assert_eq!(fallback["mode_used"], "keyword");
     assert!(!fallback["hits"].as_array().unwrap().is_empty());
-    assert_eq!(result["semantic"]["status"], "preparing");
+    assert_eq!(result["semantic"]["status"], "update_required");
+    let compact: Value = serde_json::from_str(&bounded(result.clone(), 1024).unwrap()).unwrap();
+    assert_eq!(
+        compact["warnings"][0]["sources"][0]["update"]["tool"],
+        "update_source"
+    );
     assert_eq!(
         prepared
             .execute("woodland creatures", Mode::Semantic, 5)
             .unwrap()["status"],
-        "preparing"
+        "update_required"
     );
     assert!(provider.requests.lock().unwrap().is_empty());
     let report = service
@@ -567,10 +588,9 @@ fn source_removal_and_refresh_cannot_return_old_or_wrong_revision_hits() {
             .unwrap()
             .is_empty()
     );
-    assert!(matches!(
-        prepared.execute("squirrels", Mode::Keyword, 5),
-        Err(AIexError::RefreshPending)
-    ));
+    let obsolete = prepared.execute("squirrels", Mode::Keyword, 5).unwrap();
+    assert_eq!(obsolete["status"], "update_required");
+    assert!(obsolete["hits"].as_array().unwrap().is_empty());
     let followup = f.cache.session(
         Freshness::CachedOk,
         Instant::now() + Duration::from_secs(10),
@@ -890,6 +910,128 @@ fn ranked_corpus_accepts_sha256_commit_pins() {
         .read_file(&dir, "guide.md")
         .unwrap()
         .contains("Squirrels"));
+}
+
+#[test]
+fn searches_are_read_only_and_explicit_updates_prepare_only_the_selected_source() {
+    let f = Fixture::new();
+    f.warm();
+    let provider = MockProvider::new();
+    let service = f.service(Some(provider.config()));
+    let sources = service.sources();
+    let unrelated = sources.iter().find(|source| source.repo.is_some()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let cache = f.cache.session(Freshness::CachedOk, deadline).cached_only();
+    let level = corpus::level(&cache, &f.registry, "public-docs", &[]).unwrap();
+    let selected = Descriptor::curated("public-docs", &[], &level);
+
+    for mode in [Mode::Keyword, Mode::Hybrid] {
+        let result = service
+            .prepare(selected.clone(), &cache, deadline)
+            .unwrap()
+            .execute("squirrels", mode, 5)
+            .unwrap();
+        assert_eq!(result["status"], "update_required");
+        assert!(result.get("retry_after_ms").is_none());
+        assert_eq!(
+            result["warnings"][0]["sources"][0]["update"],
+            json!({"tool":"update_source", "arguments":{"index":"public-docs", "path":[]}})
+        );
+    }
+    assert!(service
+        .inner
+        .store
+        .generation(&selected.id)
+        .unwrap()
+        .is_none());
+    assert!(provider.requests.lock().unwrap().is_empty());
+
+    let report = service
+        .update_source(selected.clone(), &cache, deadline)
+        .unwrap();
+    assert_eq!(report.indexed_sources, 1);
+    assert_eq!(report.changed_sources, 1);
+    assert!(report.embedded_chunks > 0);
+    assert!(service
+        .inner
+        .store
+        .generation(&unrelated.id)
+        .unwrap()
+        .is_none());
+    let requests = provider.requests.lock().unwrap().clone();
+    assert!(requests
+        .iter()
+        .all(|request| !request.to_string().contains("Transactions")));
+
+    let report = service
+        .update_source(selected.clone(), &cache, deadline)
+        .unwrap();
+    assert_eq!(report.changed_sources, 0);
+    assert_eq!(report.embedded_chunks, 0);
+    assert_eq!(provider.requests.lock().unwrap().len(), requests.len());
+
+    let result = service
+        .prepare(selected.clone(), &cache, deadline)
+        .unwrap()
+        .execute("squirrels", Mode::Hybrid, 5)
+        .unwrap();
+    assert_eq!(result["status"], "ready");
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        requests
+            .iter()
+            .filter(|r| r["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s.as_str().unwrap().starts_with("document:")))
+            .count()
+            + 1
+    );
+    assert!(requests.last().unwrap()["input"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("query:"));
+    drop(requests);
+    assert!(service
+        .inner
+        .store
+        .generation(&unrelated.id)
+        .unwrap()
+        .is_none());
+
+    let indexed = service.inner.store.generation(&selected.id).unwrap();
+    std::fs::write(
+        f.repo.join("guide.md"),
+        "# Changed\nOtters live by rivers.\n",
+    )
+    .unwrap();
+    git(&f.repo, &["add", "."]);
+    git(&f.repo, &["commit", "-m", "new document revision"]);
+    f.refresh();
+    let cache = f
+        .cache
+        .session(
+            Freshness::CachedOk,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .cached_only();
+    let result = service
+        .prepare(
+            selected.clone(),
+            &cache,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap()
+        .execute("squirrels", Mode::Keyword, 5)
+        .unwrap();
+    assert_eq!(result["status"], "update_required");
+    assert!(result["hits"].as_array().unwrap().is_empty());
+    assert_eq!(
+        service.inner.store.generation(&selected.id).unwrap(),
+        indexed
+    );
 }
 
 #[path = "global_tests.rs"]

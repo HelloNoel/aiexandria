@@ -28,7 +28,7 @@ MCP server.
 Prepare a source from the public collection:
 
 ```sh
-aiexandria update --index public-docs --path languages --path nodejs --semantic --wait --timeout 5m
+aiexandria update --index public-docs --path languages --path nodejs --wait --timeout 5m
 ```
 
 If you have a custom registry, [add public-docs](adding-documentation.md) first.
@@ -38,8 +38,8 @@ passages.
 
 Preparing a frequently used source is recommended during setup. To prepare the
 entire public collection instead, use
-`aiexandria update --all --index public-docs --semantic --wait --timeout 30m`.
-Omit `--index public-docs` to include every configured registry root. This can
+`aiexandria update --all --index public-docs --wait --timeout 30m`. Omit
+`--index public-docs` to include every configured registry root. This can
 download much more data, especially for custom-command sources; see
 [preparing all sources](updating.md#prepare-all-sources).
 
@@ -252,9 +252,9 @@ database overhead. These are storage figures, not a requirement to keep the
 entire database in RAM. Larger vectors also cost more work to search. Limit the
 corpus to useful documentation before choosing a larger model.
 
-After changing models, update the prefixes and `revision`, rerun
-`update --semantic`, and restart MCP. Vectors from different models cannot be
-mixed even when their dimensions match.
+After changing models, update the prefixes and `revision`, rerun `update`, and
+restart MCP. Vectors from different models cannot be mixed even when their
+dimensions match.
 
 ## What gets indexed
 
@@ -267,11 +267,12 @@ There are two distinct scopes:
   separate generated source with its own `source_id`. It does not inherit a
   custom command's search language or promise to reproduce its file selection.
 
-Background indexing starts with MCP, runs after reads and periodically checks
-cached roots. It never fetches repositories, downloads missing Git blobs or
-executes custom commands. Selective Git checkouts therefore produce a partial
-corpus: only files already materialized can be indexed. Ordinary navigation or
-`update` can prepare more files; later indexing picks them up.
+Document indexing is explicit: run `aiexandria update`, or call the MCP
+`update_source` tool for one source. Starting MCP, reading documents and running
+ranked searches do not start a background indexing campaign. Searches validate
+current membership and use the existing index; stale or missing coverage returns
+an actionable update warning. Selective Git checkouts can produce a partial
+corpus: only materialized files can be indexed.
 
 Automatic selection includes Markdown (`.md` and `.markdown`), MDX,
 reStructuredText, AsciiDoc, text files and README-like files. Extension matching
@@ -341,8 +342,8 @@ selected cached repository scope, pass its discovered `source_id` instead of
 preferred ranked route. Custom-command sources keep their original `search`
 syntax; their recommended ranked alternative can cover different paths and file
 types. Repository routes can be discovered from cached index metadata before the
-repository is cached; selecting one prepares that repository without executing
-its custom command.
+repository is cached; `update_source` prepares that repository without executing
+its custom command. Selecting it for search alone does not acquire or index it.
 
 `keyword` uses SQLite FTS5/BM25 with word matching. Query words are safely
 quoted and combined as alternatives; operators such as AND/OR are not a portable
@@ -364,10 +365,12 @@ it is informational and each search revalidates membership.
 
 Check `status`, `mode_requested`, `mode_resolved`, `mode_used`, `semantic`,
 `coverage`, `freshness` and `truncated`. Hybrid and semantic requests are strict
-by default. Pending embeddings or startup return `preparing` with a phase and
-retry delay; a failed or unconfigured provider returns `unavailable` with MCP
-`isError: true`. These responses contain no search hits and must not be treated
-as evidence that documentation is absent.
+by default. Missing document embeddings return `update_required` with an
+`update_source` hint; repeating the search alone will not build them. Provider
+startup returns `preparing` with a phase and retry delay. A failed or
+unconfigured provider returns `unavailable` with MCP `isError: true`. These
+responses contain no search hits and must not be treated as evidence that
+documentation is absent.
 
 To deliberately accept keyword results when embeddings cannot be used, pass
 `fallback: "keyword"`. The response has `status: "degraded"`,
@@ -401,9 +404,9 @@ Omitting a source also selects global search, so a query alone is sufficient.
 This ranks one combined corpus of currently indexed, cached documentation across
 enabled registry roots. It never fetches repositories, hydrates missing files,
 executes custom commands or builds document embeddings as part of the request.
-The request can start a configured local provider and wake background embedding
-preparation. It does not wait for a whole corpus to embed. With an embedding
-provider configured, the default mode is hybrid; otherwise it is keyword.
+The request can start a configured local provider to embed the query, but it
+never schedules document indexing. With an embedding provider configured, the
+default mode is hybrid; otherwise it is keyword.
 
 Narrow the search with plural filters:
 
@@ -420,8 +423,8 @@ You can also pass source_ids containing IDs returned by discovery. These must
 identify browse or generated cached repository sources, not custom commands.
 Both filters may be combined if the sources belong to the selected indexes; each
 list allows up to 64 entries. Omit singular index/path/source_id/command_id and
-deep. Global search uses cached_ok; request refreshes through update or a scoped
-search instead.
+deep. Global search uses cached_ok; request refreshes through `update_source` or
+the CLI update command instead.
 
 Filters and configured exclusions apply before ranking. Duplicate passages at
 the same Git revision, file and line range count once even when several indexes
@@ -437,19 +440,19 @@ list every configured index in the response.
 Coverage reports the number of sources and passages searched, sources awaiting a
 current index, unavailable metadata/repositories and work limits. It describes
 the cached corpus, not all documentation on remote repositories. If some
-embeddings are pending, strict hybrid returns `preparing` until the selected
-searchable chunks have vectors; an embedding failure is a tool error. Explicit
-keyword fallback returns one consistent keyword ranking instead of an uneven mix
-of vector-ready and keyword-only files. The embedded_chunks count records
-vectors compared in the returned ranking; keyword-only searches do not compare
-vectors. Provider readiness does not imply complete coverage of remote sources.
+embeddings are missing, strict hybrid returns `update_required` with scoped
+update hints; an embedding failure is a tool error. Explicit keyword fallback
+returns one consistent keyword ranking instead of an uneven mix of vector-ready
+and keyword-only files. The embedded_chunks count records vectors compared in
+the returned ranking; keyword-only searches do not compare vectors. Provider
+readiness does not imply complete coverage of remote sources.
 
 When no requested sources are cached, global search reports unavailable; it does
 not imply that a download is queued. Use discovery to locate documentation that
-has not been cached, then prepare that source with update --semantic or ordinary
-navigation. Global search revalidates source membership and revisions; outdated
-search rows are skipped until reindexed. An empty result with partial coverage
-is not proof of absence.
+has not been cached, then prepare that source with `update_source` or the CLI
+update command. Global search revalidates source membership and revisions;
+outdated search rows are skipped until reindexed. An empty result with partial
+coverage is not proof of absence.
 
 The default work limits are configurable in search.yaml:
 
@@ -474,21 +477,22 @@ separately in truncated.
 
 ```sh
 # Index only content already available; perform no Git work.
-aiexandria update --semantic --cached-only --json
+aiexandria update --cached-only --json
 
 # Prepare one public source, then index its available documentation.
-aiexandria update --index public-docs --path languages --path nodejs --semantic --wait --timeout 5m
+aiexandria update --index public-docs --path languages --path nodejs --wait --timeout 5m
 ```
 
-`--semantic` enables the search-index phase, including keyword-only
-configurations. `--all` also prepares uncached repositories in the selected
-scope. `--cached-only` requires `--semantic` and cannot be combined with
-`--force` or `--all`. Without `--semantic`, update retains its existing
-repository-only behavior.
+Enabled search configurations include the search-index phase by default,
+including keyword-only configurations. `--no-semantic` skips that phase.
+`--semantic` explicitly requires an enabled search configuration. `--all` also
+prepares uncached repositories in the selected scope. `--cached-only` requires
+enabled search and cannot be combined with `--force`, `--all` or
+`--no-semantic`.
 
-Only one bulk update campaign runs per cache. MCP background workers and updates
-also share an embedding lock, use batches of up to eight chunks, and yield
-between batches while a query is embedding. They reuse completed vectors after
+Only one bulk update campaign runs per cache. Explicit MCP and CLI updates also
+share an embedding lock, use batches of up to eight chunks, and yield between
+batches while a query is embedding. They reuse completed vectors after
 interruption. Queries can run alongside one already-started batch; a request
 does not interrupt a provider call in progress.
 
@@ -501,7 +505,8 @@ timeout to finish. The MCP refresh deadline covers repository/index preparation,
 with a separate provider timeout for query embedding.
 
 If hybrid keeps falling back, check the provider endpoint, model and
-credentials, then run the update command with `--json`. Failed background
-embedding requests back off for 30 seconds. Increase the provider timeout for
-slow model startup, or reduce `chunk_bytes` if its input limit is smaller.
-Keyword search remains available without a running embedding server.
+credentials, then run the update command with `--json`. Failed document
+embedding requests are recorded for 30 seconds; an explicit update can retry
+sooner when the provider recovers. Increase the provider timeout for slow model
+startup, or reduce `chunk_bytes` if its input limit is smaller. Keyword search
+remains available without a running embedding server.
