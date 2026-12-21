@@ -314,17 +314,25 @@ impl RepoCache {
                 }
             }
             if origin.url.starts_with("file://") {
+                // Git may clone local submodules only with this allowance, so
+                // update one level at a time and authorize every local URL
+                // before it is cloned, at any depth.
                 args.extend(["-c".into(), "protocol.file.allow=always".into()]);
+                self.update_local_submodules(origin, dir, &origin.url, &args, deadline, 0)?;
+            } else {
+                // A remote repository must not reach local ones, even if the
+                // user's own Git configuration allows the file transport.
+                args.extend(["-c".into(), "protocol.file.allow=never".into()]);
+                args.extend([
+                    "submodule".into(),
+                    "update".into(),
+                    "--init".into(),
+                    "--recursive".into(),
+                    "--force".into(),
+                    "--jobs=1".into(),
+                ]);
+                run(Some(dir), args, None)?;
             }
-            args.extend([
-                "submodule".into(),
-                "update".into(),
-                "--init".into(),
-                "--recursive".into(),
-                "--force".into(),
-                "--jobs=1".into(),
-            ]);
-            run(Some(dir), args, None)?;
         }
         std::fs::write(dir.join(".git/aiexandria-ready"), b"1")?;
         std::fs::write(dir.join(".pinakes-fetched"), b"")?;
@@ -340,6 +348,89 @@ impl RepoCache {
         };
         let _ = staging.keep();
         Ok(snapshot)
+    }
+}
+
+impl RepoCache {
+    /// Initialize the submodules of `dir`, whose own remote is `remote`, then
+    /// recurse into each. `base` holds the `-c` options shared by every call.
+    fn update_local_submodules(
+        &self,
+        origin: &GitRef,
+        dir: &Path,
+        remote: &str,
+        base: &[String],
+        deadline: Instant,
+        depth: usize,
+    ) -> Result<()> {
+        const MAX_DEPTH: usize = 16;
+        if depth >= MAX_DEPTH {
+            return Err(AIexError::TraversalLimit("submodule depth"));
+        }
+        let run = |args: Vec<String>| {
+            self.git
+                .run(Some(dir), &args, Some(origin), &self.auth, None, deadline)
+        };
+        // Always run `submodule update`, even without a `.gitmodules` file, so a
+        // gitlink with no configured URL still fails exactly as it did before.
+        let listed = if dir.join(".gitmodules").exists() {
+            run(vec![
+                "config".into(),
+                "--file".into(),
+                ".gitmodules".into(),
+                "--null".into(),
+                "--list".into(),
+            ])?
+        } else {
+            String::new()
+        };
+        let mut modules: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        for record in listed.split('\0').filter(|r| !r.is_empty()) {
+            let (key, value) = record.split_once('\n').unwrap_or((record, ""));
+            let Some(rest) = key.strip_prefix("submodule.") else {
+                continue;
+            };
+            // `--list` exits successfully for an empty or comment-only file, which
+            // `--get-regexp` reports as status 1 (no match).
+            let (name, field) = rest.rsplit_once('.').unwrap_or((rest, ""));
+            let entry = modules.entry(name.to_string()).or_default();
+            match field {
+                "url" => entry.0 = Some(value.to_string()),
+                "path" => entry.1 = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        let mut children = Vec::new();
+        for (url, path) in modules
+            .values()
+            .filter_map(|(u, p)| Some((u.as_ref()?, p.as_ref()?)))
+        {
+            let resolved = local_submodule_url(remote, url);
+            if let Some(local) = &resolved {
+                self.auth.authorize_repository(local)?;
+            }
+            children.push((path.clone(), resolved.unwrap_or_else(|| url.clone())));
+        }
+        let mut args = base.to_vec();
+        args.extend(["submodule", "update", "--init", "--force", "--jobs=1"].map(String::from));
+        run(args)?;
+        for (path, child_remote) in children {
+            crate::cache::validate_path(&path)?;
+            // An uninitialized submodule (`update = none`) has no repository of its
+            // own; running Git there would operate on the parent.
+            if !dir.join(&path).join(".git").exists() {
+                continue;
+            }
+            self.update_local_submodules(
+                origin,
+                &dir.join(&path),
+                &child_remote,
+                base,
+                deadline,
+                depth + 1,
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -398,4 +489,94 @@ fn copy_repository(source: &Path, target: &Path, deadline: Instant) -> Result<()
         }
     }
     Ok(())
+}
+
+/// The `file://` URL a submodule URL reaches when the parent is local, or None
+/// for remote URLs. Git treats everything that is not a `scheme://` URL or an
+/// scp-like `host:path` as a local path, so only those two forms count as remote.
+/// Local forms that cannot be resolved reliably (`~`, bare relative paths,
+/// remote-helper `x::y`, drive letters, odd characters) map to an impossible URL
+/// so they are refused rather than waved through.
+fn local_submodule_url(parent: &str, submodule: &str) -> Option<String> {
+    let unsupported = || Some(format!("file:///<unsupported local path: {submodule}>"));
+    let before_slash = submodule.split('/').next().unwrap_or("");
+    if let Some((scheme, _)) = submodule.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("file") {
+            return None;
+        }
+    } else if before_slash.contains("::") {
+        return unsupported();
+    } else if let Some((host, _)) = before_slash.split_once(':') {
+        // scp-like `host:path`; a single letter is a Windows drive.
+        return if host.len() > 1 { None } else { unsupported() };
+    }
+    if submodule.contains(['\\', '%', '?', '#', '\0', '\n', '\r']) {
+        return unsupported();
+    }
+    if submodule.starts_with("file://") {
+        return Some(submodule.to_string());
+    }
+    if submodule.starts_with('/') {
+        return Some(format!("file://{submodule}"));
+    }
+    if submodule.starts_with("./") || submodule.starts_with("../") {
+        let parent = format!("{}/", parent.trim_end_matches('/'));
+        return Some(
+            url::Url::parse(&parent)
+                .and_then(|base| base.join(submodule))
+                .map_or_else(|_| "file:///<unresolvable>".to_string(), String::from),
+        );
+    }
+    unsupported()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_submodule_url;
+
+    #[test]
+    fn unrecognized_local_forms_are_refused_not_passed_through() {
+        let parent = "file:///srv/docs/main.git";
+        for input in [
+            "~/projects/secret",
+            "~user/repo",
+            "secret",
+            "dir/secret",
+            "C:/secret",
+            "ext::sh -c id",
+            "fd::3",
+            "FILE:///srv/y.git/..",
+            "../a%2e%2e/x",
+            "../a\\..\\b",
+            "../x?y",
+            "/srv/x#y",
+        ] {
+            let url = local_submodule_url(parent, input).unwrap_or_default();
+            assert!(
+                url.starts_with("file:///<") || url.starts_with("FILE:"),
+                "{input} -> {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_submodule_urls_resolve_against_a_local_parent() {
+        let parent = "file:///srv/docs/main.git";
+        for (input, expected) in [
+            ("../shared.git", Some("file:///srv/docs/shared.git")),
+            ("./vendor/x", Some("file:///srv/docs/main.git/vendor/x")),
+            ("/etc/other.git", Some("file:///etc/other.git")),
+            ("file:///srv/y.git", Some("file:///srv/y.git")),
+            ("https://example.invalid/x.git", None),
+            ("git@example.invalid:x.git", None),
+            ("ssh://git@example.invalid/x.git", None),
+            ("example.invalid:x/y.git", None),
+        ] {
+            assert_eq!(
+                local_submodule_url(parent, input).as_deref(),
+                expected,
+                "{input}"
+            );
+        }
+    }
 }

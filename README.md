@@ -5,7 +5,7 @@ MCP. Find relevant sources, search for passages, and read the original text with
 file, line and revision references.
 
 **[Get started](https://hellonoel.github.io/aiexandria/getting-started.html)** ·
-[Download v0.6.0](https://github.com/HelloNoel/aiexandria/releases/tag/v0.6.0) ·
+[Download v0.7.0](https://github.com/HelloNoel/aiexandria/releases/tag/v0.7.0) ·
 [User guide](docs/introduction.md)
 
 On Apple Silicon macOS or Linux with [Homebrew](https://brew.sh), install

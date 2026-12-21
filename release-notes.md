@@ -1,27 +1,43 @@
-# AIexandria v0.6.0
+# AIexandria v0.7.0
 
-Ranked searches now use the existing document index without starting background
-indexing. Prepare one source with the new MCP `update_source` tool, or run
-`aiexandria update` to prepare the collection, including configured embeddings.
+A security release. Credentials are now sent only where you authorized them,
+local repositories can be reached only if you listed them, and a new
+`aiexandria cache prune` command reclaims disk space. Several changes affect
+existing setups; read the upgrade notes below.
 
 ## Highlights
 
-- **Explicit document indexing:** starting MCP, reading documents and running
-  ranked searches no longer start collection-wide document indexing. Searches
-  report stale or missing coverage with actionable update hints.
-- **Scoped MCP updates:** `update_source` prepares one browse or cached
-  repository source using its `source_id` or `index` and `path`. It leaves child
-  and sibling sources untouched and never executes custom commands. Calls are
-  bounded and resumable; completed embeddings are reused.
-- **Complete CLI updates:** `aiexandria update` now includes enabled keyword
-  indexing and configured document embeddings by default. Use `--no-semantic`
-  for repository-only updates, or `--cached-only` to index cached content
-  without Git work. `--semantic` remains available to require an enabled search
-  config.
-- **Reuse unchanged work:** unchanged, fully indexed sources avoid index
-  rewrites and document embedding requests. Search still validates source
-  membership and revisions, excludes obsolete content, and preserves usable
-  global hits with coverage warnings where possible.
+- **`token_env` is a request, not a grant:** an environment variable named by a
+  Pinakes index is sent only to a host that your registry entry or `auth.yaml`
+  host mapping pairs with that variable. Otherwise the entry fails with a clear
+  error before any network access. Previously a remotely fetched index could
+  send any variable's value to a server it named.
+- **No credentials over plain `http://`:** AIexandria and Git's own credential
+  helpers are blocked for `http://`, including after redirects and in
+  submodules. Loopback is exempt. Allow one repository by exact URL under
+  `allow_http_credentials` in `auth.yaml`.
+- **Local repositories need your permission:** an index may reference a
+  `file://` repository, including local submodules at every depth, only if it is
+  a registered root or listed under `allow_local_repos`. Remote repositories can
+  no longer reach local ones through the file transport, whatever your Git
+  configuration says.
+- **Git metadata is not readable:** `.git/...` paths are refused, including
+  through symlinks. Repository URLs with an embedded password are rejected.
+- **Bounded index traversal and safer commands:** merge and index chains deeper
+  than 64 levels, or more than 512 index loads in one walk, fail with a
+  traversal-limit error. A command whose executable contains `{query}` is
+  refused.
+- **Reclaim disk space:**
+  `aiexandria cache prune [--older-than 30d] [--dry-run] [--json]` removes
+  repositories unused for a while and skips any in use. It is manual; nothing is
+  deleted automatically.
+- **Pinakes revision 2026-12-21:** `aiexandria --version` reports the new draft
+  revision. Slug derivation, `ssh://` authentication and the security rules
+  above are specified in the
+  [Pinakes changelog](https://github.com/HelloNoel/pinakes/blob/main/CHANGELOG.md).
+- **Fixes:** the Git credential helper no longer drops an explicit `token_env`
+  credential for URLs with a username, an encoded path or an explicit default
+  port, and updating a local repository with an empty `.gitmodules` works.
 
 ## Install
 
@@ -48,45 +64,47 @@ or selected with `--git` / `AIEXANDRIA_GIT`.
 
 | Platform              | Asset                                              |
 | --------------------- | -------------------------------------------------- |
-| macOS (Apple Silicon) | aiexandria-v0.6.0-aarch64-apple-darwin.tar.gz      |
-| macOS (Intel)         | aiexandria-v0.6.0-x86_64-apple-darwin.tar.gz       |
-| Linux (ARM64)         | aiexandria-v0.6.0-aarch64-unknown-linux-gnu.tar.gz |
-| Linux (x86-64)        | aiexandria-v0.6.0-x86_64-unknown-linux-gnu.tar.gz  |
-| Windows (x86-64)      | aiexandria-v0.6.0-x86_64-pc-windows-gnu.zip        |
+| macOS (Apple Silicon) | aiexandria-v0.7.0-aarch64-apple-darwin.tar.gz      |
+| macOS (Intel)         | aiexandria-v0.7.0-x86_64-apple-darwin.tar.gz       |
+| Linux (ARM64)         | aiexandria-v0.7.0-aarch64-unknown-linux-gnu.tar.gz |
+| Linux (x86-64)        | aiexandria-v0.7.0-x86_64-unknown-linux-gnu.tar.gz  |
+| Windows (x86-64)      | aiexandria-v0.7.0-x86_64-pc-windows-gnu.zip        |
 
 Verify the archive against `SHA256SUMS` before extracting it. See the
 [installation guide](https://hellonoel.github.io/aiexandria/installation.html)
 for platform-specific instructions and MCP client setup.
 
-## Upgrade from v0.5.0
+## Upgrade from v0.6.0
 
-Restart every MCP client after replacing the binary so it sees `update_source`
-and the updated search guidance. Existing registries, Pinakes indexes, search
-configuration and custom-command query languages remain compatible. Existing
-document and vector caches are reused.
+Restart every MCP client after replacing the binary. Existing registries and
+search configuration keep working, with these changes:
 
-- **Handle update hints:** when ranked search reports `update_required`, call
-  `update_source` with the returned arguments if current coverage is needed,
-  then repeat the search. Repeat the update call if it returns `preparing`.
-  Repeating search alone does not repair missing indexes or embeddings. Global
-  search can return usable hits with warnings about other stale or missing
-  sources.
-- **Prepare collections explicitly:** run
-  `aiexandria update --wait --timeout 30m` using the same registry, cache and
-  search configuration as MCP. Add `--all` to include uncached repositories;
-  ordinary updates retain their existing repository scope. Ranked search still
-  requires an enabled `search.yaml`.
-- **Review scheduled commands:** updates now include configured indexing and
-  embedding work. Add `--no-semantic` if a scheduled command should only refresh
-  repositories. `--cached-only` requires enabled search but no longer requires
-  `--semantic`; it cannot be combined with `--force`, `--all` or
-  `--no-semantic`.
-- **Provider use continues for retrieval:** semantic/hybrid searches still embed
-  their queries, and discovery still prepares its separate metadata embeddings
-  as needed. These operations can start a configured local provider. No provider
-  or model is installed automatically.
+- **Caches are downloaded again once.** Cache partitions are now keyed on the
+  credential profile (host and variable name, never the token value), so each
+  repository is fetched once more under its new key. Old partitions are never
+  used again; after a few weeks run `aiexandria cache prune --dry-run`, then
+  `aiexandria cache prune`, or use a shorter `--older-than`. Rotating a token no
+  longer re-downloads anything.
+- **Index-authored `token_env` needs authorization.** Add the host and variable
+  to `auth.yaml` (`hosts: <host>: token_env: <VAR>`) or to a registry entry if a
+  cross-repository `repo:` reference for a private repository relies on it.
+- **Local `file://` references need listing.** Add repositories other than
+  registered roots to `allow_local_repos` in `auth.yaml`.
+- **`http://` with credentials now fails.** A host mapped in `auth.yaml` whose
+  repositories use `http://` reports an error naming `allow_http_credentials`.
+  Prefer `https://`. For an allowed repository only AIexandria's own credentials
+  are sent, not those from Git's credential helpers. Credentials from `~/.netrc`
+  or an unscoped `http.extraHeader` are outside this protection; scope them to
+  the hosts that need them.
+- **Embedded passwords are rejected.** Move `https://user:token@host/...` tokens
+  to `token_env` or `auth.yaml`.
+- **Keep Git patched.** Git 2.43.7 is the minimum compatible version, not a
+  security guarantee. Use a currently supported Git release with your vendor's
+  security updates.
+- **Library users** constructing `RepoCache` themselves should call
+  `AuthConfig::grant_registry` with their registry; `AuthConfig` can no longer
+  be built with a struct literal.
 
-For setup and troubleshooting, see
-[repository updates](https://hellonoel.github.io/aiexandria/updating.html),
-[ranked search](https://hellonoel.github.io/aiexandria/semantic-search.html) and
-[source discovery](https://hellonoel.github.io/aiexandria/source-discovery.html).
+For setup and troubleshooting, see the
+[configuration guide](https://hellonoel.github.io/aiexandria/configuration.html)
+and [repository updates](https://hellonoel.github.io/aiexandria/updating.html).

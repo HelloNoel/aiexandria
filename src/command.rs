@@ -90,6 +90,11 @@ pub fn run_command(
     if argv.is_empty() {
         return Err(AIexError::Other("empty argv".into()));
     }
+    if argv[0].contains("{query}") {
+        return Err(AIexError::Other(
+            "command executable must not contain {query}".into(),
+        ));
+    }
     let expanded: Vec<String> = argv.iter().map(|a| a.replace("{query}", query)).collect();
     let command_line = expanded.join(" ");
     policy.check(&command_line)?;
@@ -221,6 +226,19 @@ mod tests {
         let text = render_output(output);
         assert!(text.len() <= MAX_OUTPUT_BYTES + "\n...[truncated]".len());
         assert!(text.ends_with("...[truncated]"));
+    }
+
+    #[test]
+    fn query_never_selects_the_executable() {
+        let policy = CommandPolicyChain::default()
+            .extend(Some(&CommandPolicy {
+                allow: Some(".*".into()),
+                timeout_secs: None,
+            }))
+            .unwrap();
+        let argv = vec!["{query}".to_string()];
+        let error = run_command(&policy, &argv, "sh", &std::env::temp_dir(), &[]).unwrap_err();
+        assert!(error.to_string().contains("executable"));
     }
 
     #[test]

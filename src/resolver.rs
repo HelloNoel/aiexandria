@@ -48,7 +48,7 @@ impl TraversalBudget {
             stale: Cell::new(false),
         }
     }
-    fn visit(&self, depth: usize) -> Result<()> {
+    pub(crate) fn visit(&self, depth: usize) -> Result<()> {
         if depth >= self.max_depth {
             return Err(AIexError::TraversalLimit("depth"));
         }
@@ -65,9 +65,15 @@ impl TraversalBudget {
     }
 }
 
+/// Bounds for callers that supply no budget: a hostile index must not be able to
+/// make a single load recurse or fan out without limit.
+const DEFAULT_MAX_DEPTH: usize = 64;
+const DEFAULT_MAX_LOADS: usize = 512;
+
 pub struct Resolver<'a> {
     pub cache: &'a RepoCache,
     budget: Option<&'a TraversalBudget>,
+    default_budget: TraversalBudget,
 }
 
 impl<'a> Resolver<'a> {
@@ -75,6 +81,7 @@ impl<'a> Resolver<'a> {
         Self {
             cache,
             budget: Some(budget),
+            default_budget: TraversalBudget::new(DEFAULT_MAX_DEPTH, DEFAULT_MAX_LOADS),
         }
     }
 
@@ -82,6 +89,7 @@ impl<'a> Resolver<'a> {
         Self {
             cache,
             budget: None,
+            default_budget: TraversalBudget::new(DEFAULT_MAX_DEPTH, DEFAULT_MAX_LOADS),
         }
     }
 
@@ -135,13 +143,10 @@ impl<'a> Resolver<'a> {
         visited: &mut HashSet<PathBuf>,
         merge_prefix: Option<&str>,
     ) -> Result<LoadedIndex> {
-        if let Some(budget) = self.budget {
-            budget.visit(visited.len())?;
-        }
+        let budget = self.budget.unwrap_or(&self.default_budget);
+        budget.visit(visited.len())?;
         let (repo_dir, stale) = self.cache.ensure_path(origin, refresh, rel_path)?;
-        if let Some(budget) = self.budget {
-            budget.stale.set(budget.stale.get() || stale);
-        }
+        budget.stale.set(budget.stale.get() || stale);
         let canonical = repo_dir.join(rel_path).canonicalize()?;
         let key = self.cache.path_for(origin).join(
             canonical
@@ -343,5 +348,40 @@ mod tests {
     #[test]
     fn slugify_lowercases_unicode_alphanumerics() {
         assert_eq!(slugify("ÉTÉ Über ΑΒ"), "été-über-αβ");
+        // Per code point and context-free: a final sigma stays σ, and a
+        // lowercase expansion keeps every code point it produces.
+        assert_eq!(slugify("ΑΣ"), "ασ");
+        assert_eq!(slugify("İ"), "i\u{307}");
+    }
+}
+
+#[cfg(test)]
+mod slug_fixture {
+    const FIXTURE: &str = include_str!("testdata/pinakes-slugify.json");
+
+    /// Expected results shared with the Pinakes specification, vendored so a
+    /// standalone checkout still verifies them.
+    #[test]
+    fn slugify_matches_the_pinakes_fixture() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(FIXTURE).unwrap();
+        assert!(cases.len() >= 10);
+        for case in cases {
+            assert_eq!(
+                super::slugify(case["input"].as_str().unwrap()),
+                case["id"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    /// With the sibling specification checkout present, the copy must not drift.
+    #[test]
+    fn the_vendored_fixture_matches_the_pinakes_checkout() {
+        let sibling =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../pinakes/tests/slugify.json");
+        if let Ok(current) = std::fs::read_to_string(sibling) {
+            assert_eq!(current, FIXTURE, "update src/testdata/pinakes-slugify.json");
+        }
     }
 }

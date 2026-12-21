@@ -64,6 +64,14 @@ Install rg on the server first. Arguments are passed directly without a shell;
 the command runs in the selected repository checkout. Describe query syntax and
 returned paths so the LLM can search and read relevant excerpts.
 
+A command's executable cannot contain `{query}`; only arguments can. Indexes are
+authored by third parties, so a few references need the reader's consent: a
+`token_env` is only a request, honored when the reader's own configuration pairs
+that host and variable, and a `file://` repository is read only if the reader
+lists it. Do not rely on either for published indexes. Chains of `merge` or
+`index` entries deeper than 64 levels, or 512 index loads in one walk, fail, and
+files under `.git` are never readable.
+
 Command policy limits allowed commands and execution time; it is not an OS
 sandbox. Only enable commands from trusted indexes. Children can narrow
 inherited policies, never widen them. Document entries curate navigation; they

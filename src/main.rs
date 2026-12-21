@@ -105,6 +105,11 @@ enum Command {
         #[arg(long, default_value = "5m")]
         timeout: String,
     },
+    /// Inspect or reclaim the repository cache.
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
     /// Generate a `pinakes.yaml` for a repo. Writes to stdout (or
     /// --output) and optionally to nested directories.
     Generate {
@@ -135,6 +140,22 @@ enum Command {
         /// Compatibility flag: submodule cloning is already disabled by default.
         #[arg(long, hide = true)]
         no_submodules: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CacheAction {
+    /// Delete cached repositories unused for a while. Repositories in use are
+    /// skipped; they are downloaded again on next use.
+    Prune {
+        /// Minimum idle time, e.g. "30d" or "12h".
+        #[arg(long, default_value = "30d")]
+        older_than: String,
+        /// Report what would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -170,17 +191,21 @@ fn parse_refresh(s: &str) -> anyhow::Result<RefreshPolicy> {
     Ok(RefreshPolicy::from_duration(d))
 }
 
-fn load_auth(cli: &Cli) -> Result<AuthConfig> {
+fn load_auth(cli: &Cli, registry: Option<&RegistryConfig>) -> Result<AuthConfig> {
     let auth_path = cli.auth.clone().or_else(AuthConfig::default_path);
-    match auth_path {
-        Some(p) if p.exists() => {
-            AuthConfig::load_from(&p).with_context(|| format!("loading auth from {}", p.display()))
-        }
-        _ => Ok(AuthConfig::default()),
+    let mut auth = match auth_path {
+        Some(p) if p.exists() => AuthConfig::load_from(&p)
+            .with_context(|| format!("loading auth from {}", p.display()))?,
+        _ => AuthConfig::default(),
+    };
+    if let Some(registry) = registry {
+        auth.grant_registry(registry);
     }
+    Ok(auth)
 }
 
-fn load_cache(cli: &Cli) -> Result<RepoCache> {
+/// `registry` is None for commands whose repository the user named directly.
+fn load_cache(cli: &Cli, registry: Option<&RegistryConfig>) -> Result<RepoCache> {
     let mut git = aiexandria::git_cli::GitCli::default();
     if let Some(path) = &cli.git {
         git.executable = path.clone();
@@ -192,7 +217,7 @@ fn load_cache(cli: &Cli) -> Result<RepoCache> {
     git.check()?;
     Ok(RepoCache::new(
         cli.cache.clone().unwrap_or_else(RepoCache::default_root),
-        load_auth(cli)?,
+        load_auth(cli, registry)?,
     )
     .with_default_refresh(parse_refresh(&cli.refresh)?)
     .with_git(git))
@@ -229,7 +254,7 @@ async fn main() -> Result<()> {
     )
     .context("loading documentation registry")?;
 
-    let cache = load_cache(&cli)?;
+    let cache = load_cache(&cli, Some(&registry))?;
 
     let config = aiexandria::search::config::SearchConfig::load(cli.search_config.as_deref())?;
     let mut server = AIexandriaServer::new(registry, cache);
@@ -284,7 +309,7 @@ async fn run_subcommand(cli: &Cli, cmd: &Command) -> Result<()> {
                 )
                 .map_err(Into::into),
             );
-            let cache = usage(load_cache(cli));
+            let cache = usage(load_cache(cli, Some(&registry)));
             if *discovery {
                 let config = usage(
                     aiexandria::search::config::SearchConfig::load(cli.search_config.as_deref())
@@ -369,6 +394,45 @@ async fn run_subcommand(cli: &Cli, cmd: &Command) -> Result<()> {
             }
             Ok(())
         }
+        Command::Cache {
+            action:
+                CacheAction::Prune {
+                    older_than,
+                    dry_run,
+                    json,
+                },
+        } => {
+            let age = humantime::parse_duration(older_than).context("invalid --older-than")?;
+            if age.is_zero() {
+                anyhow::bail!("--older-than must be positive");
+            }
+            let cache = RepoCache::new(
+                cli.cache.clone().unwrap_or_else(RepoCache::default_root),
+                AuthConfig::default(),
+            );
+            let report = cache.prune(age, *dry_run)?;
+            if *json {
+                println!("{}", serde_json::to_string(&report)?);
+            } else {
+                let verb = if *dry_run { "would remove" } else { "removed" };
+                for p in &report.removed {
+                    println!(
+                        "{verb} {} (idle {}d, ~{} MiB)",
+                        p.url,
+                        p.idle_days,
+                        p.approx_bytes / (1024 * 1024)
+                    );
+                }
+                println!(
+                    "{verb} {} partitions (~{} MiB); kept {}, in use {}",
+                    report.removed.len(),
+                    report.removed.iter().map(|p| p.approx_bytes).sum::<u64>() / (1024 * 1024),
+                    report.kept,
+                    report.in_use
+                );
+            }
+            Ok(())
+        }
         Command::Generate {
             repo,
             branch,
@@ -389,7 +453,8 @@ async fn run_subcommand(cli: &Cli, cmd: &Command) -> Result<()> {
             let (local_path, _remote_view) = if PathBuf::from(repo).exists() {
                 (PathBuf::from(repo), None)
             } else {
-                let cache = load_cache(cli)?;
+                // The user named this repository, so it is trusted; no registry grants.
+                let cache = load_cache(cli, None)?;
                 let cache = cache.session(
                     aiexandria::cache::Freshness::CachedOk,
                     std::time::Instant::now() + cache.git.timeout,

@@ -1,0 +1,87 @@
+[
+  {
+    "name": "ascii words",
+    "input": "Getting started",
+    "id": "getting-started"
+  },
+  {
+    "name": "trims and keeps each replaced character",
+    "input": "  Hello,  World!  ",
+    "id": "hello---world"
+  },
+  {
+    "name": "underscore and digits",
+    "input": "v1_2",
+    "id": "v1-2"
+  },
+  {
+    "name": "latin and greek",
+    "input": "ÉTÉ Über ΑΒ",
+    "id": "été-über-αβ"
+  },
+  {
+    "name": "final sigma stays sigma",
+    "input": "ΑΣ",
+    "id": "ασ"
+  },
+  {
+    "name": "expanding lowercase keeps every code point",
+    "input": "İ",
+    "id": "i̇"
+  },
+  {
+    "name": "titlecase letter",
+    "input": "ǅ",
+    "id": "ǆ"
+  },
+  {
+    "name": "sharp s capital",
+    "input": "ẞ",
+    "id": "ß"
+  },
+  {
+    "name": "cjk",
+    "input": "日本語 docs",
+    "id": "日本語-docs"
+  },
+  {
+    "name": "combining acute is not alphabetic",
+    "input": "café menu",
+    "id": "cafe--menu"
+  },
+  {
+    "name": "U+0345 is Alphabetic",
+    "input": "aͅb",
+    "id": "aͅb"
+  },
+  {
+    "name": "circled letter is Alphabetic",
+    "input": "Ⓐ",
+    "id": "ⓐ"
+  },
+  {
+    "name": "roman numeral letter number",
+    "input": "Ⅷ",
+    "id": "ⅷ"
+  },
+  {
+    "name": "vulgar fraction has Numeric_Type",
+    "input": "½",
+    "id": "½"
+  },
+  {
+    "name": "superscript digit has Numeric_Type",
+    "input": "x²",
+    "id": "x²"
+  },
+  {
+    "name": "emoji replaced",
+    "input": "🙂 ok",
+    "id": "ok"
+  },
+  {
+    "name": "only punctuation",
+    "input": "!!!",
+    "id": ""
+  }
+]

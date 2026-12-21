@@ -4,12 +4,13 @@
 
 Running without a subcommand starts the MCP stdio server. Use
 `aiexandria --help`, `aiexandria update --help`, `aiexandria embedding --help`
-and `aiexandria generate --help` for installed options.
+`aiexandria generate --help` and `aiexandria cache --help` for installed
+options.
 
 | Option                    | Environment variable       | Purpose                                                |
 | ------------------------- | -------------------------- | ------------------------------------------------------ |
 | `--registry PATH`         | `AIEXANDRIA_REGISTRY`      | Select the registry                                    |
-| `--auth PATH`             | `AIEXANDRIA_AUTH`          | Select HTTPS credentials                               |
+| `--auth PATH`             | `AIEXANDRIA_AUTH`          | Select credentials and security allowlists             |
 | `--cache PATH`            | `AIEXANDRIA_CACHE`         | Choose the repository cache                            |
 | `--refresh INTERVAL`      | `AIEXANDRIA_REFRESH`       | Default refresh policy; default `never`                |
 | `--git PATH`              | `AIEXANDRIA_GIT`           | Select Git 2.43.7 or newer                             |
@@ -41,6 +42,10 @@ optional local provider configured in `embedding.startup`. See
 
 `generate` also leaves remote submodules uninitialized by default; pass
 `--submodules` to opt in. See [writing indexes](writing-indexes.md).
+
+`cache prune [--older-than 30d] [--dry-run] [--json]` removes cached
+repositories unused for that long and skips any in use; it never runs
+automatically. See [reclaim disk space](updating.md#reclaim-disk-space).
 
 ## MCP tools
 

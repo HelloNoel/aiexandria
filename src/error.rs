@@ -27,6 +27,26 @@ pub enum AIexError {
     #[error("auth token unavailable for {host}: {reason}")]
     MissingToken { host: String, reason: String },
 
+    #[error(
+        "token_env {env} for {host} is not authorized: only registry entries and the auth file \
+         may pair an environment variable with a host. Add a registry entry for {host} with \
+         repo.token_env: {env}, or map {host} to {env} in auth.yaml"
+    )]
+    TokenEnvNotAuthorized { host: String, env: String },
+
+    #[error(
+        "refusing to send credentials to {url} over unencrypted http; use https, or list this \
+         exact URL under allow_http_credentials in auth.yaml"
+    )]
+    InsecureCredentials { url: String },
+
+    #[error(
+        "local repository {url} is not authorized: only file:// roots in your registry and \
+         allow_local_repos in auth.yaml may be read. Register it as an index or add this \
+         exact URL to allow_local_repos"
+    )]
+    LocalRepoNotAuthorized { url: String },
+
     #[error("command '{cmd}' not allowed by regex {pattern}")]
     CommandDenied { cmd: String, pattern: String },
 

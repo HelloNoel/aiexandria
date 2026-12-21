@@ -19,12 +19,39 @@ fn register(f: &Fixture, other: Option<&Fixture>) -> PathBuf {
     path
 }
 
+/// Authorize every local repository the fixture's indexes reference, as a user
+/// must in `auth.yaml` for a `file://` repository outside the registry.
+fn allow_referenced_local_repos(f: &Fixture) -> PathBuf {
+    fn scan(dir: &Path, urls: &mut std::collections::BTreeSet<String>) {
+        let pattern = regex::Regex::new(r"file://[^'\s}]+").unwrap();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name() != ".git" {
+                    scan(&path, urls);
+                }
+            } else if path.extension().is_some_and(|e| e == "yaml") {
+                let body = std::fs::read_to_string(&path).unwrap_or_default();
+                urls.extend(pattern.find_iter(&body).map(|m| m.as_str().to_string()));
+            }
+        }
+    }
+    let mut urls = std::collections::BTreeSet::new();
+    scan(&f.repo, &mut urls);
+    let list: Vec<String> = urls.iter().map(|u| format!("  - '{u}'\n")).collect();
+    let path = f.temp.path().join("auth.yaml");
+    std::fs::write(&path, format!("allow_local_repos:\n{}", list.concat())).unwrap();
+    path
+}
+
 fn update(f: &Fixture, registry: &Path, args: &[&str]) -> std::process::Output {
     let search = f.temp.path().join("search.yaml");
     std::fs::write(&search, "enabled: true\n").unwrap();
     Command::new(env!("CARGO_BIN_EXE_aiexandria"))
         .arg("--registry")
         .arg(registry)
+        .arg("--auth")
+        .arg(allow_referenced_local_repos(f))
         .arg("--cache")
         .arg(f.cache.root())
         .arg("--search-config")

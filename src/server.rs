@@ -624,25 +624,34 @@ impl AIexandriaServer {
     /// Find an entry's repo (anywhere in any registered index tree) whose URL
     /// matches `target`. Used by `read_url` to gate reads to indexed repos.
     fn find_origins(&self, target: &str) -> crate::error::Result<Vec<(GitRef, RefreshPolicy)>> {
+        /// Per-root traversal state, bounded like other index walks.
+        struct Walk {
+            budget: crate::resolver::TraversalBudget,
+            visited: std::collections::HashSet<String>,
+            matches: Vec<GitRef>,
+        }
         fn walk(
             cache: &RepoCache,
             origin: &GitRef,
             path: &str,
             refresh: RefreshPolicy,
             target: &str,
-            visited: &mut std::collections::HashSet<String>,
-            matches: &mut Vec<GitRef>,
+            depth: usize,
+            state: &mut Walk,
         ) -> crate::error::Result<()> {
-            if repo_identity(&origin.url).as_deref() == Some(target) && !matches.contains(origin) {
-                matches.push(origin.clone());
+            if repo_identity(&origin.url).as_deref() == Some(target)
+                && !state.matches.contains(origin)
+            {
+                state.matches.push(origin.clone());
             }
             let key = format!(
                 "{}#{:?}#{:?}#{:?}#{path}",
                 origin.url, origin.branch, origin.tag, origin.commit
             );
-            if !visited.insert(key) {
+            if !state.visited.insert(key) {
                 return Ok(());
             }
+            state.budget.visit(depth)?;
             // Inspect references before merge flattening, which can erase the
             // repository of an empty merge or one whose entries override it.
             let (dir, _) = cache.ensure_path(origin, refresh, path)?;
@@ -656,9 +665,9 @@ impl AIexandriaServer {
                     | EntryKind::Command { repo, .. } => repo.as_ref().unwrap_or(origin),
                 };
                 if repo_identity(&entry_origin.url).as_deref() == Some(target)
-                    && !matches.contains(entry_origin)
+                    && !state.matches.contains(entry_origin)
                 {
-                    matches.push(entry_origin.clone());
+                    state.matches.push(entry_origin.clone());
                 }
             }
             let mut first_error = None;
@@ -672,8 +681,8 @@ impl AIexandriaServer {
                         path,
                         refresh,
                         target,
-                        visited,
-                        matches,
+                        depth + 1,
+                        state,
                     ) {
                         first_error.get_or_insert(err);
                     }
@@ -684,24 +693,27 @@ impl AIexandriaServer {
         let mut first_error = None;
         let mut found = Vec::new();
         for entry in self.inner.registry.indexes.values() {
-            let mut visited = std::collections::HashSet::new();
             let refresh = self.refresh_for(entry);
-            let mut matches = Vec::new();
+            let mut state = Walk {
+                budget: crate::resolver::TraversalBudget::new(64, 512),
+                visited: Default::default(),
+                matches: Vec::new(),
+            };
             if let Err(err) = walk(
                 self.cache(),
                 &entry.repo,
                 &entry.path,
                 refresh,
                 target,
-                &mut visited,
-                &mut matches,
+                0,
+                &mut state,
             ) {
                 first_error.get_or_insert(err);
             }
             // A failed child must not discard references already discovered,
             // including the registry's root repository. Auth and checkout
             // options do not make aliases of the same repository/ref distinct.
-            for origin in matches {
+            for origin in state.matches {
                 if !found.iter().any(|(existing, _): &(GitRef, RefreshPolicy)| {
                     repo_identity(&existing.url) == repo_identity(&origin.url)
                         && existing.branch == origin.branch

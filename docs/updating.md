@@ -235,3 +235,18 @@ processing other available sources, provided the campaign has time remaining.
 The final status remains `failed` (exit 1), with the affected source identified
 in the errors; successful indexing does not clear acquisition failures. Reruns
 reuse completed downloads and embeddings.
+
+## Reclaim disk space
+
+Repositories you no longer use stay in the cache. Preview and remove those
+unused for 30 days (change it with `--older-than`):
+
+```sh
+aiexandria cache prune --dry-run
+aiexandria cache prune
+```
+
+Repositories in use are skipped, and removed ones are downloaded again if
+needed. Use the same `--cache` as your MCP server. Rotating a token behind the
+same variable name reuses the cache; configuring a different variable for a host
+starts a new partition, and the old one ages out.

@@ -1,6 +1,6 @@
 # Configuration and troubleshooting
 
-AIexandria v0.6.0 requires Git 2.43.7 or newer. Existing registries continue to
+AIexandria v0.7.0 requires Git 2.43.7 or newer. Existing registries continue to
 work; ranked search is configured separately and is optional.
 
 ## Registry selection
@@ -30,8 +30,49 @@ hosts:
 
 Save it as $XDG_CONFIG_HOME/aiexandria/auth.yaml or
 ~/.config/aiexandria/auth.yaml, or choose a file with --auth / AIEXANDRIA_AUTH.
-Ensure the MCP client passes the variable to the server. A repository's
-token_env can override the host mapping. Never commit tokens.
+Ensure the MCP client passes the variable to the server. Never commit tokens.
+
+A `token_env` on a registry entry's `repo` overrides the host mapping for that
+host. A `token_env` written inside a Pinakes index is only a request: it is used
+only when the same host and variable are already paired in your registry or
+`auth.yaml`. Otherwise that entry fails with an error naming the host and
+variable, before any network access. Entries that do not use it still load,
+except that a `merge` entry cannot be flattened without its target. This stops
+an index from sending an environment variable to a server of its choosing.
+
+Credentials are never sent over unencrypted `http://`, except to loopback
+addresses. This covers Git's own credential helpers (keychain, credential
+manager) as well as AIexandria's, and also redirects and submodules that use
+`http://`; `https://` keeps using your helpers. To allow one repository, list
+its exact URL in `auth.yaml`; an index cannot set this. For an allowed
+repository, only AIexandria's own credentials (`token_env` or the `auth.yaml`
+host mapping) are sent, never those from Git's helpers:
+
+```yaml
+allow_http_credentials:
+  - http://git.internal.example/team/docs.git
+```
+
+This guarantee covers credentials from AIexandria's configuration and from Git's
+credential helpers. It does not cover credentials you configure elsewhere for
+Git or curl, such as `~/.netrc` entries or an `http.extraHeader` that is not
+limited to specific hosts. Scope those to the hosts that need them.
+
+An index can reference a `file://` repository on this machine only if it is a
+`file://` root in your registry or its exact URL is listed in `auth.yaml`. This
+stops a remote index from reading other local repositories, including their
+history. The same check applies to local submodules of a `file://` repository,
+at every nesting depth, before each is cloned:
+
+```yaml
+allow_local_repos:
+  - file:///home/me/notes.git
+```
+
+Repository URLs must not embed a password (`https://user:token@host/...`); use
+`token_env` or the host mapping instead. Document and file reads never expose a
+checkout's Git metadata: any path with a `.git` component is refused, including
+through a symlink, because it can hold remote URLs and configuration.
 
 Git CLI handles repository access. SSH uses the identity selected by your SSH
 configuration. HTTPS uses a repository's explicit token, then the central host
@@ -90,6 +131,24 @@ those references; AIexandria does not silently skip required submodules. An
 update reports the affected source as failed while still indexing other
 available sources when time remains.
 
+**`token_env ... is not authorized`:** an index named an environment variable
+for a host that your registry entry or `auth.yaml` does not pair with it. If you
+trust that index, add `hosts: <host>: token_env: <VAR>` to `auth.yaml`.
+
+**`local repository ... is not authorized`:** an index references a `file://`
+repository that is not a registry root. List its exact URL under
+`allow_local_repos` in `auth.yaml`. Local submodule URLs written as `~/...`, a
+bare relative path or `x::y` are always refused; use `file://`, an absolute path
+or `./` and `../` forms.
+
+**`refusing to send credentials ... over unencrypted http`:** switch the
+repository to `https://`, or list its exact URL under `allow_http_credentials`
+in `auth.yaml`.
+
+**`index traversal limit reached`:** merge or index chains deeper than 64
+levels, or more than 512 index loads in one walk, are refused. Flatten the chain
+or split the collection.
+
 **Server not found:** use an absolute executable path and check it with
 --version. Restart the client after configuration changes or replacing the
 executable.
@@ -127,7 +186,10 @@ Request `fallback: keyword` only when degraded keyword results are acceptable.
 
 **Git missing or too old:** install Git 2.43.7 or newer and make it available on
 the MCP process's PATH, or set --git /absolute/path/to/git / AIEXANDRIA_GIT. A
-GUI client's PATH may differ from your terminal's.
+GUI client's PATH may differ from your terminal's. 2.43.7 is the minimum
+compatible version, not a security guarantee: use a currently supported Git
+release with your vendor's security updates. AIexandria does not check Git
+against known vulnerabilities.
 
 **SHA-256 repository fails:** check that AIexandria reports v0.4.0 or newer and
 that the MCP process uses Git 2.43.7 or newer. Use a full 64-character SHA-256

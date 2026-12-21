@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 
 pub const SUPPORTED_VERSION: u32 = 1;
-pub const SUPPORTED_DRAFT_REVISION: &str = "2026-11-02";
+pub const SUPPORTED_DRAFT_REVISION: &str = "2026-12-21";
 
 /// A reference to a git repository at a particular ref. Index files use this both
 /// when they live in another repo and when their entries point at content in another repo.
@@ -59,6 +59,11 @@ impl GitRef {
 
     pub fn validate(&self) -> crate::error::Result<()> {
         require_nonempty(&self.url, "repository URL")?;
+        if url::Url::parse(&self.url).is_ok_and(|url| url.password().is_some()) {
+            return Err(crate::error::AIexError::Other(
+                "repository URLs must not embed a password; use token_env or the auth.yaml host mapping".into(),
+            ));
+        }
         for (name, value) in [
             ("branch", &self.branch),
             ("tag", &self.tag),
@@ -466,6 +471,34 @@ entries:
             .unwrap_err()
             .to_string()
             .contains("entries list"));
+    }
+
+    #[test]
+    fn rejects_duplicate_mapping_keys() {
+        let top = "version: 1\nname: a\nname: b\nentries: []\n";
+        assert!(Index::parse(top, "test").is_err());
+        let entry = "version: 1\nname: a\nentries:\n  - name: x\n    kind: doc\n    path: a.md\n    path: b.md\n";
+        assert!(Index::parse(entry, "test").is_err());
+    }
+
+    #[test]
+    fn rejects_embedded_passwords_but_not_usernames() {
+        let repo = |url: &str| GitRef {
+            url: url.into(),
+            ..Default::default()
+        };
+        assert!(repo("https://user:secret@example.invalid/d.git")
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("must not embed a password"));
+        for ok in [
+            "https://example.invalid/d.git",
+            "ssh://git@example.invalid/d.git",
+            "git@example.invalid:d.git",
+        ] {
+            assert!(repo(ok).validate().is_ok(), "{ok}");
+        }
     }
 
     #[test]

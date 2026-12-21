@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.7.0 — 2026-12-21
+
+- Adopt Pinakes revision 2026-12-21 (reported by `aiexandria --version`): the
+  security requirements below on `token_env`, cleartext credentials, local
+  repositories and Git metadata, plus the editorial clarifications for
+  slugification and `ssh://` authentication.
+- Security: a `token_env` inside a Pinakes index no longer selects which
+  environment variable is sent to which host. It is honored only for a (host,
+  variable) pair already authorized by a registry entry or an `auth.yaml` host
+  mapping; otherwise the entry fails with `token_env ... is not authorized`.
+  Previously a remotely fetched index could send any environment variable's
+  value to a server it named.
+- Security: refuse to send credentials over unencrypted `http://`, including
+  after a redirect from `https://`. Loopback addresses are exempt. Allow a
+  specific repository with its exact URL under `allow_http_credentials` in
+  `auth.yaml`. Git's own credential helpers are also always reset for `http://`
+  requests (including redirects and submodules, and for allowed repositories,
+  which receive only AIexandria's configured credentials); `https://` is
+  unaffected. Allowed URLs are matched structurally, so a URL containing
+  percent-encoded characters (`my%20docs.git`) now matches Git's decoded
+  request. Credentials from `~/.netrc` or an unscoped `http.extraHeader` are
+  outside this protection. Anonymous reads over `http://` are unchanged.
+- Security: an index may reference a `file://` repository only if it is a
+  registered root or listed in `allow_local_repos` in `auth.yaml`; otherwise the
+  entry fails with `local repository ... is not authorized`. Local submodules of
+  a `file://` repository are checked the same way at every depth, before each is
+  cloned. Local submodule URL forms that cannot be resolved reliably (`~/...`,
+  bare relative paths, `x::y` remote helpers, drive letters, or paths containing
+  `%`, `\`, `?` or `#`) are refused. Submodules of remote repositories can no
+  longer use the file transport even when your Git configuration allows it.
+- Security: refuse reads of Git metadata (`.git/...`) from cached checkouts,
+  including through symlinks. Reject repository URLs that embed a password; use
+  `token_env` or the `auth.yaml` host mapping instead.
+- Fix the Git credential helper dropping an explicit `token_env` credential when
+  the repository URL had a username, a percent-encoded path, or an explicit
+  default port. Matching is now structural.
+- Bound index traversal for every caller: merge and index chains deeper than 64
+  levels, or more than 512 index loads in one walk, fail with a traversal-limit
+  error. `read_url` repository lookup uses the same bounds.
+- Refuse to run a command whose executable contains `{query}`.
+- `cache prune` takes an exclusive partition lock that lives outside the
+  partition directory. Readers and background jobs hold it shared (readers for
+  the life of their lease), so a partition in use is skipped, and a reader that
+  arrives during removal waits for it and then starts from an empty partition.
+  Per-file locks are still honored for older versions that lack the partition
+  lock.
+- Fix updating a local (`file://`) repository whose `.gitmodules` is empty or
+  contains only comments, as is left after removing the last submodule.
+- Key cache partitions on the credential profile (host and variable name), not
+  the token value, so rotating a token no longer re-downloads every repository.
+  A different variable still gets its own partition.
+- Add `aiexandria cache prune [--older-than 30d] [--dry-run] [--json]` to delete
+  repositories unused for a while, skipping any in use. Use is tracked with a
+  `last-used` marker refreshed at most hourly.
+- Library users constructing `RepoCache` themselves should call
+  `AuthConfig::grant_registry` with their registry. `AuthConfig` can no longer
+  be built with a struct literal.
+
+### Upgrade notes
+
+- Cache partition keys changed, so each repository is downloaded once more under
+  its new key. Old partitions are never used again and age out; run
+  `aiexandria cache prune --dry-run` after a few weeks, or use a shorter
+  `--older-than` to reclaim the space sooner.
+- Registry or index URLs with an embedded password (`https://user:token@host/…`)
+  are now rejected. Move the token to `token_env` or `auth.yaml`.
+- Indexes that reference local `file://` repositories other than registered
+  roots now need those URLs under `allow_local_repos`. Library users that never
+  call `AuthConfig::grant_registry` are not restricted.
+- A host mapped in `auth.yaml` whose repositories use `http://` URLs now fails
+  with an error naming `allow_http_credentials`. Prefer switching the URL to
+  `https://`.
+- Indexes that use `token_env` on cross-repository `repo:` references for
+  private repositories will fail until you add that host and variable to
+  `auth.yaml` (`hosts: <host>: token_env: <VAR>`) or to a registry entry.
+
 ## 0.6.0 — 2026-11-30
 
 - Make ranked document searches read-only. Remove periodic/background corpus

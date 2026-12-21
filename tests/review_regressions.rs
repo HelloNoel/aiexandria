@@ -80,6 +80,53 @@ mod tests {
         assert!(resolver.run(child.find("run").unwrap(), "").is_err());
     }
     #[test]
+    fn git_metadata_is_never_readable_even_through_symlinks() {
+        let t = TempDir::new().unwrap();
+        let (repo, origin) = fixture(t.path());
+        #[cfg(not(unix))]
+        let _ = &repo;
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(".git/config", repo.workdir().unwrap().join("link")).ok();
+            commit(&repo);
+        }
+        let cache = RepoCache::new(t.path().join("cache"), AuthConfig::default());
+        let dir = cache.ensure(&origin).unwrap();
+        assert_eq!(cache.read_file(&dir, "README.md").unwrap(), "hello");
+        for path in [".git/config", ".GIT/config", "docs/../.git/config"] {
+            assert!(cache.read_file(&dir, path).is_err(), "{path}");
+        }
+        #[cfg(unix)]
+        assert!(cache
+            .read_file(&dir, "link")
+            .unwrap_err()
+            .to_string()
+            .contains("Git metadata"));
+    }
+    #[test]
+    fn unbounded_merge_chains_hit_the_default_traversal_limit() {
+        let t = TempDir::new().unwrap();
+        let (repo, origin) = fixture(t.path());
+        let root = repo.workdir().unwrap();
+        for n in 0..70 {
+            write(
+                root,
+                &format!("m{n}.yaml"),
+                &format!(
+                    "version: 1\nname: m{n}\nentries:\n- {{kind: merge, path: m{}.yaml}}\n",
+                    n + 1
+                ),
+            );
+        }
+        write(root, "m70.yaml", "version: 1\nname: end\nentries: []\n");
+        commit(&repo);
+        let cache = RepoCache::new(t.path().join("cache"), AuthConfig::default());
+        let error = Resolver::new(&cache)
+            .load_index(&origin, "m0.yaml", &CommandPolicyChain::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("traversal limit"), "{error}");
+    }
+    #[test]
     fn index_cycle_is_rejected() {
         let t = TempDir::new().unwrap();
         let (repo, origin) = fixture(t.path());

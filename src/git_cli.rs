@@ -193,6 +193,11 @@ impl GitCli {
                 })
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            // Git's own helpers (keychain, credential manager) must never supply
+            // credentials for unencrypted http, whatever the parent repository is:
+            // redirects and submodules can reach other http repositories. Only our
+            // per-host helpers, added after this reset, apply a per-URL check.
+            cmd.args(["-c", "credential.http://.helper="]);
             if let Some(origin) = origin {
                 // A credential helper supplies configured credentials through its private stdout pipe.
                 // Scope resets prevent a global helper from taking precedence over explicit credentials.
@@ -351,6 +356,11 @@ impl GitCli {
                         end -= 1;
                     }
                     message.truncate(end);
+                    if message.contains("could not read Username for 'http://") {
+                        message.push_str(
+                            "\nAIexandria does not let Git send credentials over unencrypted http; use https or list the exact URL under allow_http_credentials in auth.yaml",
+                        );
+                    }
                     break Err(AIexError::Git(format!(
                         "Git exited {status}: {}",
                         message.trim()
@@ -405,20 +415,19 @@ pub fn credential_helper(operation: &str) -> Result<()> {
     if !matches!(protocol, "http" | "https") {
         return Ok(());
     }
-    let requested = format!(
-        "{}://{}/{}",
-        protocol,
-        fields.get("host").copied().unwrap_or(""),
-        fields.get("path").copied().unwrap_or("")
-    );
-    let same = requested.trim_end_matches('/') == origin.url.trim_end_matches('/');
-    match auth.resolve(
+    let host = fields.get("host").copied().unwrap_or("");
+    let path = fields.get("path").copied().unwrap_or("");
+    let requested = format!("{protocol}://{host}/{path}");
+    let same = same_repository(&origin.url, protocol, host, path);
+    // The parent authorized origin.token_env in run_output before starting Git.
+    match auth.resolve_authorized(
         &requested,
         if same {
             origin.token_env.as_deref()
         } else {
             None
         },
+        auth.cleartext_refused(protocol, host, path),
     ) {
         Ok(Some(token))
             if !token.username.contains(['\n', '\r']) && !token.token.contains(['\n', '\r']) =>
@@ -433,6 +442,31 @@ pub fn credential_helper(operation: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether Git's credential request names the origin repository. Git reports
+/// the host with any explicit port and the decoded path, and drops userinfo, so
+/// compare structure instead of strings.
+pub(crate) fn same_repository(origin: &str, protocol: &str, host: &str, path: &str) -> bool {
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    let Some(origin_host) = url.host_str() else {
+        return false;
+    };
+    let default_port = if protocol == "https" { 443 } else { 80 };
+    let (requested_host, requested_port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (name, port.parse().ok())
+        }
+        _ => (host, None),
+    };
+    // Git reports the path already percent-decoded once; decode the origin once.
+    let origin_path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
+    url.scheme() == protocol
+        && origin_host.eq_ignore_ascii_case(requested_host)
+        && url.port().unwrap_or(default_port) == requested_port.unwrap_or(default_port)
+        && origin_path.trim_matches('/') == path.trim_matches('/')
+}
+
 pub(crate) struct Worker(Arc<AtomicUsize>);
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -442,7 +476,60 @@ impl Drop for Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_git_version;
+    use super::{parse_git_version, same_repository};
+
+    #[test]
+    fn credential_requests_match_the_origin_structurally() {
+        let origin = "https://user@Git.Example.invalid:443/team/my%20docs.git";
+        assert!(same_repository(
+            origin,
+            "https",
+            "git.example.invalid",
+            "team/my docs.git"
+        ));
+        assert!(same_repository(
+            origin,
+            "https",
+            "git.example.invalid:443",
+            "team/my docs.git"
+        ));
+        // `%2520` is a literal `%20` after Git's single decode; `%2F` is `/`.
+        assert!(same_repository(
+            "https://h.invalid/a/b%2520c",
+            "https",
+            "h.invalid",
+            "a/b%20c"
+        ));
+        assert!(!same_repository(
+            "https://h.invalid/a/b%2520c",
+            "https",
+            "h.invalid",
+            "a/b c"
+        ));
+        assert!(same_repository(
+            "https://h.invalid/a%2Fb.git",
+            "https",
+            "h.invalid",
+            "a/b.git"
+        ));
+        assert!(same_repository(
+            "https://example.invalid:8443/a/b",
+            "https",
+            "example.invalid:8443",
+            "a/b/"
+        ));
+        for (protocol, host, path) in [
+            ("http", "git.example.invalid", "team/my docs.git"),
+            ("https", "other.invalid", "team/my docs.git"),
+            ("https", "git.example.invalid:8443", "team/my docs.git"),
+            ("https", "git.example.invalid", "team/other.git"),
+        ] {
+            assert!(
+                !same_repository(origin, protocol, host, path),
+                "{host}/{path}"
+            );
+        }
+    }
 
     #[cfg(windows)]
     #[test]

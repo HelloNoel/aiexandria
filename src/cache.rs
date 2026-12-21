@@ -14,8 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod build;
 mod cleanup;
+mod prune;
 mod scheduler;
 mod views;
+pub use prune::{PruneReport, PrunedPartition};
 pub use views::CommandView;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -116,6 +118,8 @@ struct Lease {
     snapshot: Snapshot,
     dir: PathBuf,
     _lock: File,
+    /// Keeps `prune` away from the partition for as long as the lease lives.
+    _partition: File,
     checked_ms: u64,
     stale: bool,
     failure: Option<String>,
@@ -311,38 +315,32 @@ impl RepoCache {
             .acquire(origin, policy, selection, true, force_since)
             .map(|v| v.0)
     }
+    /// Partition identity. Credentials enter as a profile (which variable or
+    /// inline source, for which host), never as a secret value, so rotating a
+    /// token reuses the cache while a different variable gets its own partition.
     pub(crate) fn path_for(&self, origin: &GitRef) -> PathBuf {
-        let mut identity = serde_json::to_vec(&(
+        let profiles: BTreeMap<_, _> = self
+            .auth
+            .hosts
+            .iter()
+            .map(|(host, auth)| {
+                let source = match &auth.source {
+                    crate::auth::TokenSource::Env { token_env } => format!("env:{token_env}"),
+                    crate::auth::TokenSource::Inline { .. } => "inline".to_string(),
+                };
+                (host, (source, &auth.username))
+            })
+            .collect();
+        let identity = serde_json::to_vec(&(
             &origin.url,
             &origin.branch,
             &origin.tag,
             &origin.commit,
             origin.submodules,
             &origin.token_env,
-            self.auth.hosts.iter().collect::<BTreeMap<_, _>>(),
-            self.auth
-                .resolve(&origin.url, origin.token_env.as_deref())
-                .ok()
-                .flatten()
-                .map(|t| (t.username, t.token)),
+            profiles,
         ))
         .unwrap();
-        // Submodules can use a different host. Partition their environment-based
-        // credential profiles too, without persisting any credential values.
-        let environment: BTreeMap<_, _> = self
-            .auth
-            .hosts
-            .iter()
-            .filter_map(|(host, auth)| match &auth.source {
-                crate::auth::TokenSource::Env { token_env } => {
-                    Some((host, std::env::var(token_env).ok()))
-                }
-                crate::auth::TokenSource::Inline { .. } => None,
-            })
-            .collect();
-        if !environment.is_empty() {
-            identity.extend(serde_json::to_vec(&environment).unwrap());
-        }
         self.root
             .join("v3")
             .join(hex::encode(Sha256::digest(identity)))
@@ -368,16 +366,21 @@ impl RepoCache {
         let background = background || self.background;
         let force_since = force_since.or(self.force_since);
         origin.validate()?;
+        self.auth.authorize_repository(&origin.url)?;
         self.auth
             .resolve(&origin.url, origin.token_env.as_deref())?;
         let base = self.path_for(origin);
+        let deadline = self
+            .deadline
+            .unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
+        // Before touching the directory: a concurrent prune finishes first, and
+        // this then starts from an empty partition.
+        let partition = prune::partition_guard(&self.root, &base, deadline)?;
         if self.cache_only && !base.is_dir() {
             return Err(AIexError::RefreshPending);
         }
         std::fs::create_dir_all(&base)?;
-        let deadline = self
-            .deadline
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
+        prune::touch_used(&base);
         let mut revision = None;
         if let Some(session) = &self.session {
             let s = session.lock().unwrap();
@@ -429,6 +432,7 @@ impl RepoCache {
                                     snapshot: snapshot.clone(),
                                     dir: dir.clone(),
                                     _lock: lock,
+                                    _partition: partition,
                                     checked_ms: state.checked_ms,
                                     stale,
                                     failure: state.failure.clone(),
@@ -511,6 +515,8 @@ impl RepoCache {
         force_since: Option<u64>,
         base: &Path,
     ) -> Result<()> {
+        let _partition =
+            prune::partition_guard(&self.root, base, Instant::now() + Duration::from_secs(30))?;
         let Some(_owner) = try_lock(&base.join("job.lock"))? else {
             return Ok(());
         };
@@ -603,8 +609,14 @@ impl RepoCache {
             .join(rel_path)
             .canonicalize()
             .map_err(|_| AIexError::Other(format!("file not found in checkout: {rel_path}")))?;
-        if !path.starts_with(root) {
-            return Err(AIexError::Other("path escapes repo root".into()));
+        // A symlink inside the repository can resolve into its Git metadata.
+        let relative = path
+            .strip_prefix(&root)
+            .map_err(|_| AIexError::Other("path escapes repo root".into()))?;
+        if relative.components().any(|c| is_git_metadata(&c)) {
+            return Err(AIexError::Other(
+                "path escapes repo root: Git metadata is not readable".into(),
+            ));
         }
         Ok(std::fs::read_to_string(path)?)
     }
@@ -689,16 +701,27 @@ fn escape_pattern(path: &str) -> String {
         })
         .collect()
 }
+/// Snapshots are real clones; their `.git` holds remote URLs and Git state, not documentation.
+fn is_git_metadata(component: &std::path::Component) -> bool {
+    matches!(component, std::path::Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case(".git"))
+}
+
 pub(crate) fn validate_path(path: &str) -> Result<()> {
+    if Path::new(path).components().any(|c| is_git_metadata(&c)) {
+        return Err(AIexError::Other(
+            "path escapes repo root: Git metadata is not readable".into(),
+        ));
+    }
     if path.is_empty()
         || path.contains(['\n', '\r', '\0'])
         || Path::new(path).components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
+            is_git_metadata(&c)
+                || matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
         })
     {
         return Err(AIexError::Other(

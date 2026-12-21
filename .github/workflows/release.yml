@@ -32,8 +32,20 @@ jobs:
           sudo apt-get install -y git ripgrep
           git --version
       - name: Install macOS test dependency
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.target != 'x86_64-apple-darwin'
         run: brew install ripgrep
+      # Homebrew has no Intel bottle for ripgrep's dependencies, so `brew install`
+      # compiles them for most of an hour. Use the checksummed release binary.
+      - name: Install ripgrep on Intel macOS
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: |
+          version=16.0.0
+          archive="ripgrep-$version-x86_64-apple-darwin"
+          curl -fsSL -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/$version/$archive.tar.gz"
+          echo "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa  $RUNNER_TEMP/rg.tar.gz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/ripgrep"
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP/ripgrep"
+          echo "$RUNNER_TEMP/ripgrep/$archive" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

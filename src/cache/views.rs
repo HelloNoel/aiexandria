@@ -119,6 +119,11 @@ impl RepoCache {
     }
     fn build_view(&self, dir: &Path) -> Result<bool> {
         let (ready, lock) = view_paths(dir);
+        let _partition = prune::partition_guard(
+            &self.root,
+            dir.parent().unwrap(),
+            Instant::now() + Duration::from_secs(30),
+        )?;
         let Some(_owner) = try_lock(&lock)? else {
             return Ok(false);
         };
